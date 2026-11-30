@@ -11,3 +11,8 @@ edition = "2021"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 log = "0.4"
+
+# Dependencies are rarely stepped through, so skipping their debug info
+# shrinks what the linker has to process on every rebuild.
+[profile.dev.package."*"]
+debug = false

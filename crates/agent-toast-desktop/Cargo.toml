@@ -7,7 +7,7 @@ description = "Smart notification for AI coding agents"
 
 [lib]
 name = "agent_toast_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+crate-type = ["rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
