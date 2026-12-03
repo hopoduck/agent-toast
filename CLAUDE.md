@@ -97,7 +97,7 @@ src/                                # Vue 3 + TypeScript frontend (unchanged)
 | `updater.rs`      | Auto-update check via GitHub API (`CHECK_INTERVAL_MINUTES = 60`, i.e. hourly; 24h snooze), update notification with snooze/dedupe/sticky |
 | `changelog.rs`    | Extracts changelog from release body markers; `ReleaseInfo` payload sent to frontend                |
 | `fonts.rs`        | Enumerates installed system fonts via GDI `EnumFontFamiliesExW` for the toast font picker           |
-| `orca.rs`         | Orca integration: app PID and tab switching over the runtime's named pipe (`orca-runtime.json`), plus the on-screen tab read from its persisted state (`profiles/<active profile>/profile-state.db`, or `orca-data.json` on older Orca) |
+| `orca.rs`         | Orca integration: app PID, terminal-tab and chat switching over the runtime's named pipe (`orca-runtime.json`), plus the on-screen tab and workspace read from its persisted state (`profiles/<active profile>/profile-state.db`, or `orca-data.json` on older Orca) |
 | `watchdog.rs`     | Main-thread stall detection and recovery — heartbeat ACK, per-thread breadcrumbs, health file, `WM_QUIT` unstick, restart escalation |
 
 ### Critical Win32 Logic
@@ -109,13 +109,14 @@ src/                                # Vue 3 + TypeScript frontend (unchanged)
 - **Window activation**: uses `SendInput` Alt-key simulation to bypass `SetForegroundWindow` restriction; restores minimized windows via `IsIconic` check
 - **Orca sessions bypass all of the above**: the shell's parent is a detached `orca-terminal-daemon.exe`, so the process tree reaches no window at all, and every session is a tab in one window titled `Orca`. When `ORCA_TERMINAL_HANDLE` is present (`orca.rs`), the window comes from the runtime's own app PID, and the tab drives the per-tab decisions: skip and auto-close only when Orca's recorded `activeTabId` equals this session's `ORCA_TAB_ID`, and switch to the session on click via `terminal.focus`
 - **The on-screen tab is not on the runtime pipe**: `terminal.resolveActive` reads like the method for it, but without a worktree argument it walks the tab map and returns the first entry no matter what the UI shows. The runtime reads the real value from its own store and exposes it only to plugins, and the RPC envelope permits exactly three frames (success, failure, keepalive), so nothing can be subscribed to either. `orca.rs` therefore reads `activeTabId` out of Orca's persisted state, re-reading only when its mtime or length moves. Current Orca keeps that state in SQLite (`profile-state.db`) and leaves the pre-migration `orca-data.json` frozen on disk, so the database wins whenever it exists. Orca 1.4.x splits `workspaceSession` into per-key rows of `profile_state_document_parts` (the value lives under part key `["activeTabId"]`) and freezes the old whole-document row in `profile_state_documents`, so a `profile_state_document_parts_meta` row for the domain decides which one is read. It runs in WAL mode, so the change marker is the `-wal` file: commits never touch the main file's mtime
+- **Orca chat tabs have no terminal**: a chat runs `claude.exe` straight under the Orca app process (stream-json, no PTY), so `ORCA_TERMINAL_HANDLE`/`ORCA_TAB_ID` are absent and the process tree lands on the shared `Orca` window. Its agent process carries `ORCA_AGENT_SESSION_ID` instead; the runtime RPCs name that chat's tab `agent-session:<id>` (the persisted state calls the same tab `structured-agent-session-<id>`). Click needs two calls: `agentSession.reveal { sessionId }` makes the chat active inside its own workspace but leaves the window where it was, and `terminal.reveal { worktreeId, tabId }` moves the window to that workspace but does not switch to a chat by itself; reveal first, then the workspace from its `workspaceId`. `session.tabs.activate` does neither. On screen means the persisted `activeWorktreeId` is the chat's workspace (found once via `session.tabs.listAll`, then cached) and `session.tabs.list` for that workspace reports the chat as `activeTabId`. The persisted `activeTabId` cannot tell: it only ever names terminal tabs and goes `null` while a chat is showing
 
 ### Thread Model
 
 - Main thread: Tauri runtime + GUI event loop
 - Pipe server thread: infinite loop accepting Named Pipe connections
 - Foreground listener thread: `SetWinEventHook` message loop → mpsc → foreground change handler
-- Orca tab watcher thread: polls Orca's recorded active tab every 400ms while Orca toasts are on screen. Switching tabs inside Orca fires no OS focus event, so it is the only way to notice the user returning to a session
+- Orca tab watcher thread: polls Orca's recorded active tab (and, for chat toasts, the chat's workspace tab over RPC) every 400ms while Orca toasts are on screen. Switching tabs inside Orca fires no OS focus event, so it is the only way to notice the user returning to a session
 - Watchdog thread: asks the main thread for an ACK every 5s and never calls anything that needs it
 
 ### Main-Thread Stall and Recovery (`watchdog.rs`)
@@ -164,7 +165,7 @@ agent-toast.exe --pid 1234 --event task_complete --dynamic   # Derive body from 
 
 Events: `task_complete`, `user_input_required`, `error`
 
-`ORCA_TERMINAL_HANDLE` and `ORCA_TAB_ID` env vars (exported by Orca into every managed terminal) are forwarded as `orca_terminal_handle` and `orca_tab_id`. The handle identifies the terminal and is what a toast click hands back to `terminal.focus`; the tab id is what skip and auto-close compare against Orca's recorded active tab. Only the local Windows path sends them; `agent-toast-send` leaves both unset because a remote host can reach neither the desktop's Orca runtime nor its state.
+Orca's env vars are read from the CLI's environment (no argument or hook change) into one `orca: Option<OrcaSource>` field (`OrcaSource::from_vars` in `agent-toast-core`). `ORCA_TERMINAL_HANDLE` + `ORCA_TAB_ID` (every managed terminal) become `OrcaSource::Terminal`: the handle is what a toast click hands back to `terminal.focus`, the tab id is what skip and auto-close compare against Orca's recorded active tab. `ORCA_AGENT_SESSION_ID` (a chat tab, which has neither) becomes `OrcaSource::Chat`. `orca::is_on_screen` and `orca::bring_to_front` take the enum, so callers never branch on the kind. A new kind of Orca session is one more variant, not a new field on every struct literal. The CLI and the app are the same exe, so the pipe JSON shape needs no compatibility handling. Only the local Windows path sets it; `agent-toast-send` leaves it `None` because a remote host can reach neither the desktop's Orca runtime nor its state.
 
 Both CLIs always read the hook's stdin JSON (1s timeout, so a caller that leaves the pipe open never hangs) and forward its `session_id` (sent by Claude Code and Codex on every hook). A new toast from the same session closes the one already on screen and takes the newest slot in the stack; a replaced toast records no close reason in stats. Requests without a session id (manual calls, legacy `--codex`, older senders) never replace anything.
 
@@ -187,6 +188,12 @@ Both CLIs always read the hook's stdin JSON (1s timeout, so a caller that leaves
 ### Hook rows (`EVENT_SPECS` in `setup.rs`)
 
 One switch and message per row, registered for each enabled agent that supports it. `HookSettings.vue` mirrors the same mapping for its hook chips. Codex has no `Notification` event, so those rows are Claude-only; Claude's questions arrive as `PermissionRequest`, so the `question` row (`PreToolUse` matcher `^request_user_input$`) is Codex-only.
+
+## App verification (verify-app)
+
+- type: tauri
+- dev: `pnpm tauri dev`
+- debug port: launch env `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9222`, plus `WEBVIEW2_USER_DATA_FOLDER=<scratchpad>\webview2-dev` (an installed Agent Toast sharing the default WebView2 folder makes the dev webview fail with `0x8007139F`). CDP only opens once a window exists: send a toast with `target/debug/agent-toast.exe` (it talks to the `-dev` pipe), since a bare launch opens none
 
 ## Intro Video (`video/`)
 

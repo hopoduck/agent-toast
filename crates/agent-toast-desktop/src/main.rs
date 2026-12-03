@@ -17,22 +17,10 @@ fn folder_name(path: &str) -> String {
         .unwrap_or_else(|| path.to_string())
 }
 
-/// The Orca terminal this hook ran in, from the `ORCA_TERMINAL_HANDLE` env var
-/// Orca exports into every managed terminal (inherited down through the shell
-/// and the agent process). `None` outside Orca.
-fn orca_terminal_handle() -> Option<String> {
-    std::env::var("ORCA_TERMINAL_HANDLE")
-        .ok()
-        .filter(|h| !h.is_empty())
-}
-
-/// The Orca tab holding that terminal, from the `ORCA_TAB_ID` env var, exported
-/// and inherited the same way. This is the id Orca records as active when the
-/// tab is on screen, so it is what a skip decision compares against.
-fn orca_tab_id() -> Option<String> {
-    std::env::var("ORCA_TAB_ID")
-        .ok()
-        .filter(|id| !id.is_empty())
+/// The Orca session this hook ran in, from the env vars Orca sets on it
+/// (inherited down through the shell and the agent process). `None` outside Orca.
+fn orca_source() -> Option<agent_toast_core::OrcaSource> {
+    agent_toast_core::OrcaSource::from_vars(|key| std::env::var(key).ok())
 }
 
 fn get_parent_pid() -> u32 {
@@ -192,8 +180,7 @@ fn main() {
             process_tree: Some(process_tree),
             source: "codex".into(),
             hostname: None,
-            orca_terminal_handle: orca_terminal_handle(),
-            orca_tab_id: orca_tab_id(),
+            orca: orca_source(),
             session_id: None,
         };
 
@@ -367,8 +354,7 @@ fn main() {
         process_tree: Some(process_tree),
         source: if is_codex_hook { "codex" } else { "claude" }.into(),
         hostname: None,
-        orca_terminal_handle: orca_terminal_handle(),
-        orca_tab_id: orca_tab_id(),
+        orca: orca_source(),
         session_id,
     };
 

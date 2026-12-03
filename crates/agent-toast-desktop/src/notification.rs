@@ -1,5 +1,6 @@
 use crate::cli::NotifyRequest;
 use crate::win32;
+use agent_toast_core::OrcaSource;
 use once_cell::sync::Lazy;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -77,17 +78,12 @@ pub struct NotificationData {
     /// Settings toggle — even if hostname is Some, UI may hide it.
     #[serde(default = "default_show_hostname")]
     pub show_hostname: bool,
-    /// Orca terminal handle this notification came from, when the session runs
-    /// in Orca. `source_hwnd` then points at the shared Orca window, so this
-    /// handle is what tells one session's toast from another's, and what a
-    /// click hands back to Orca to switch to that session.
+    /// Orca session this notification came from, when it runs in Orca.
+    /// `source_hwnd` then points at the shared Orca window, so this is what
+    /// tells one session's toast from another's: it decides whether the user
+    /// is looking at the session, and a click hands it back to Orca.
     #[serde(default)]
-    pub orca_terminal_handle: Option<String>,
-
-    /// Orca tab holding that terminal. Compared against the tab Orca records as
-    /// active to tell whether the user is looking at this session.
-    #[serde(default)]
-    pub orca_tab_id: Option<String>,
+    pub orca: Option<OrcaSource>,
 
     /// Agent session this toast belongs to. A newer toast from the same
     /// session replaces this one (see [`NotificationManager::remove_session`]).
@@ -268,38 +264,29 @@ pub fn show_notification(
                 .clone()
                 .unwrap_or_else(|| "Agent Toast".to_string()),
         )
-    } else if let Some(handle) = request.orca_terminal_handle.clone() {
-        // Orca sessions never appear in the notifying process's parent chain,
-        // so the tree walk is skipped entirely: the runtime hands us the app
-        // PID that owns the window, and the tab handle carries the identity
-        // the shared window and its constant "Orca" title cannot.
+    } else if let Some(orca) = request.orca.clone() {
+        // Orca sessions never appear in the notifying process's parent chain
+        // (a terminal's shell hangs off a detached daemon, a chat's agent off
+        // the app itself), so the tree walk is skipped entirely: the runtime
+        // hands us the app PID that owns the window, and `orca` carries the
+        // identity the shared window and its constant "Orca" title cannot.
         let hwnd = crate::orca::app_window().unwrap_or(0);
         log::debug!(
-            "[DEBUG] orca session: handle={}, app_hwnd={}, event={}",
-            handle,
+            "[DEBUG] orca session: {:?}, app_hwnd={}, event={}",
+            orca,
             hwnd,
             request.event
         );
 
-        // FR-2, per tab: the window being focused is not enough — the user has
-        // to be looking at this very tab, otherwise a session in another tab
-        // would be silenced while its notification is exactly what is wanted.
-        // A request without a tab id (an older sender) can never prove that, so
-        // it keeps the notification rather than guessing.
-        if hwnd != 0 && win32::is_hwnd_focused(hwnd) {
-            let active = crate::orca::active_tab_id();
-            log::debug!(
-                "[DEBUG] orca active tab={:?}, this tab={:?}",
-                active,
-                request.orca_tab_id
-            );
-            if let (Some(active), Some(tab)) = (active, request.orca_tab_id.as_deref()) {
-                if active == tab {
-                    crate::stats::record_skipped_focused(&stats_state, &ev, &src, remote);
-                    crate::watchdog::mark(crate::watchdog::Step::Idle);
-                    return;
-                }
-            }
+        // FR-2, per session: the window being focused is not enough. The user
+        // has to be looking at this very tab or chat, otherwise a session
+        // elsewhere in Orca would be silenced while its notification is
+        // exactly what is wanted.
+        if hwnd != 0 && win32::is_hwnd_focused(hwnd) && crate::orca::is_on_screen(&orca) {
+            log::debug!("[DEBUG] orca session is on screen, skipping");
+            crate::stats::record_skipped_focused(&stats_state, &ev, &src, remote);
+            crate::watchdog::mark(crate::watchdog::Step::Idle);
+            return;
         }
 
         let tree = request.process_tree.clone().unwrap_or_default();
@@ -383,8 +370,7 @@ pub fn show_notification(
         source: request.source.clone(),
         hostname: request.hostname.clone(),
         show_hostname: crate::setup::read_show_hostname(),
-        orca_terminal_handle: request.orca_terminal_handle.clone(),
-        orca_tab_id: request.orca_tab_id.clone(),
+        orca: request.orca.clone(),
         session_id: request.session_id.clone(),
     };
 
@@ -852,7 +838,7 @@ fn closes_on_foreground(n: &NotificationData, focused_hwnd: isize, focused_root:
     // close all of its toasts the moment that window is focused, no matter
     // which tab the user actually went to. Those are left to
     // `start_orca_tab_watcher`, which closes only the tab on screen.
-    if n.orca_terminal_handle.is_some() {
+    if n.orca.is_some() {
         return false;
     }
     // Strategy 1: exact HWND match
@@ -930,19 +916,15 @@ pub fn start_orca_tab_watcher(app: AppHandle, state: NotificationManagerState) {
     std::thread::spawn(move || loop {
         std::thread::sleep(ORCA_TAB_POLL_INTERVAL);
 
-        // (id, tab id, window) for every Orca toast currently on screen.
+        // (id, target, window) for every Orca toast currently on screen.
         // Checked before anything else: this is an in-memory read, while the
         // settings lookup below parses a file, and the common case is an idle
         // screen with nothing to close.
-        let pending: Vec<(String, String, isize)> = {
+        let pending: Vec<(String, OrcaSource, isize)> = {
             let mgr = state.lock().unwrap();
             mgr.notifications
                 .iter()
-                .filter_map(|n| {
-                    n.orca_tab_id
-                        .clone()
-                        .map(|tab| (n.id.clone(), tab, n.source_hwnd))
-                })
+                .filter_map(|n| n.orca.clone().map(|o| (n.id.clone(), o, n.source_hwnd)))
                 .collect()
         };
         if pending.is_empty() {
@@ -961,13 +943,9 @@ pub fn start_orca_tab_watcher(app: AppHandle, state: NotificationManagerState) {
         if !win32::is_hwnd_focused(hwnd) {
             continue;
         }
-        let Some(active) = crate::orca::active_tab_id() else {
-            continue;
-        };
-
-        for (id, tab, _) in pending {
-            if tab == active {
-                log::debug!("[ORCA] active tab {} matched toast {}, closing", tab, id);
+        for (id, orca, _) in pending {
+            if crate::orca::is_on_screen(&orca) {
+                log::debug!("[ORCA] {:?} is on screen, closing toast {}", orca, id);
                 close_notification(&app, &state, &id, crate::stats::CloseReason::Focus);
             }
         }
@@ -990,8 +968,7 @@ mod tests {
             source: String::new(),
             hostname: None,
             show_hostname: false,
-            orca_terminal_handle: None,
-            orca_tab_id: None,
+            orca: None,
             session_id: None,
         }
     }
@@ -1088,16 +1065,25 @@ mod tests {
 
     #[test]
     fn foreground_never_closes_orca_toasts() {
-        // Every Orca session shares one window, so honoring the HWND match here
-        // would close all of them at once. The tab watcher owns these.
-        let n = NotificationData {
-            source_hwnd: 4242,
-            orca_terminal_handle: Some("term_abc".into()),
-            orca_tab_id: Some("tab-abc".into()),
-            session_id: None,
-            ..nd("notify-1")
-        };
-        assert!(!closes_on_foreground(&n, 4242, 4242));
+        // Every Orca session, terminal tab or chat, shares one window, so
+        // honoring the HWND match here would close all of them at once. The
+        // tab watcher owns these.
+        for orca in [
+            OrcaSource::Terminal {
+                handle: "term_abc".into(),
+                tab_id: Some("tab-abc".into()),
+            },
+            OrcaSource::Chat {
+                session_id: "s1".into(),
+            },
+        ] {
+            let n = NotificationData {
+                source_hwnd: 4242,
+                orca: Some(orca),
+                ..nd("notify-1")
+            };
+            assert!(!closes_on_foreground(&n, 4242, 4242));
+        }
     }
 
     // ── resolve_auto_dismiss tests ──
@@ -1290,8 +1276,7 @@ mod tests {
             source: "claude".to_string(),
             hostname: None,
             show_hostname: false,
-            orca_terminal_handle: None,
-            orca_tab_id: None,
+            orca: None,
             session_id: None,
         };
         let json = serde_json::to_string(&data).unwrap();
@@ -1319,8 +1304,7 @@ mod tests {
             source: "codex".to_string(),
             hostname: None,
             show_hostname: false,
-            orca_terminal_handle: None,
-            orca_tab_id: None,
+            orca: None,
             session_id: None,
         };
         let json = serde_json::to_string(&data).unwrap();
@@ -1342,8 +1326,7 @@ mod tests {
             source: "updater".to_string(),
             hostname: None,
             show_hostname: false,
-            orca_terminal_handle: None,
-            orca_tab_id: None,
+            orca: None,
             session_id: None,
         };
         assert!(data.process_tree.is_empty());
@@ -1362,8 +1345,7 @@ mod tests {
             source: "claude".to_string(),
             hostname: None,
             show_hostname: false,
-            orca_terminal_handle: None,
-            orca_tab_id: None,
+            orca: None,
             session_id: None,
         };
         let json = serde_json::to_string(&data).unwrap();
@@ -1420,8 +1402,7 @@ mod tests {
                 source: "claude".to_string(),
                 hostname: None,
                 show_hostname: false,
-                orca_terminal_handle: None,
-                orca_tab_id: None,
+                orca: None,
                 session_id: None,
             });
         }
@@ -1448,8 +1429,7 @@ mod tests {
                 source: "claude".to_string(),
                 hostname: None,
                 show_hostname: false,
-                orca_terminal_handle: None,
-                orca_tab_id: None,
+                orca: None,
                 session_id: None,
             });
             mgr.notifications.push(NotificationData {
@@ -1463,8 +1443,7 @@ mod tests {
                 source: "claude".to_string(),
                 hostname: None,
                 show_hostname: false,
-                orca_terminal_handle: None,
-                orca_tab_id: None,
+                orca: None,
                 session_id: None,
             });
         }
@@ -1554,8 +1533,7 @@ mod tests {
                 source: source.to_string(),
                 hostname: None,
                 show_hostname: false,
-                orca_terminal_handle: None,
-                orca_tab_id: None,
+                orca: None,
                 session_id: None,
             };
             assert_eq!(data.source, source);
@@ -1576,8 +1554,7 @@ mod tests {
                 source: "claude".to_string(),
                 hostname: None,
                 show_hostname: false,
-                orca_terminal_handle: None,
-                orca_tab_id: None,
+                orca: None,
                 session_id: None,
             };
             assert_eq!(data.auto_dismiss_seconds, seconds);
@@ -1597,8 +1574,7 @@ mod tests {
             source: "claude".to_string(),
             hostname: None,
             show_hostname: false,
-            orca_terminal_handle: None,
-            orca_tab_id: None,
+            orca: None,
             session_id: None,
         };
         let cloned = data.clone();
@@ -1624,8 +1600,7 @@ mod tests {
             source: "claude".to_string(),
             hostname: None,
             show_hostname: false,
-            orca_terminal_handle: None,
-            orca_tab_id: None,
+            orca: None,
             session_id: None,
         };
 
@@ -1660,8 +1635,7 @@ mod tests {
                     source: "claude".to_string(),
                     hostname: None,
                     show_hostname: false,
-                    orca_terminal_handle: None,
-                    orca_tab_id: None,
+                    orca: None,
                     session_id: None,
                 });
             }
@@ -1719,8 +1693,7 @@ mod tests {
                 source: "claude".to_string(),
                 hostname: None,
                 show_hostname: false,
-                orca_terminal_handle: None,
-                orca_tab_id: None,
+                orca: None,
                 session_id: None,
             });
         }
@@ -1745,8 +1718,7 @@ mod tests {
             source: "claude".to_string(),
             hostname: None,
             show_hostname: false,
-            orca_terminal_handle: None,
-            orca_tab_id: None,
+            orca: None,
             session_id: None,
         };
         let debug = format!("{:?}", data);
@@ -1798,8 +1770,7 @@ mod tests {
             source: "claude".to_string(),
             hostname: None,
             show_hostname: false,
-            orca_terminal_handle: None,
-            orca_tab_id: None,
+            orca: None,
             session_id: None,
         };
         let json = serde_json::to_string(&data).unwrap();
@@ -1821,8 +1792,7 @@ mod tests {
             source: "claude".to_string(),
             hostname: None,
             show_hostname: false,
-            orca_terminal_handle: None,
-            orca_tab_id: None,
+            orca: None,
             session_id: None,
         };
         let json = serde_json::to_string(&data).unwrap();
@@ -1845,8 +1815,7 @@ mod tests {
             source: "claude".to_string(),
             hostname: None,
             show_hostname: false,
-            orca_terminal_handle: None,
-            orca_tab_id: None,
+            orca: None,
             session_id: None,
         };
         let json = serde_json::to_string(&data).unwrap();
@@ -1867,8 +1836,7 @@ mod tests {
             source: "claude".to_string(),
             hostname: None,
             show_hostname: false,
-            orca_terminal_handle: None,
-            orca_tab_id: None,
+            orca: None,
             session_id: None,
         };
         let json = serde_json::to_string(&data).unwrap();
@@ -1889,8 +1857,7 @@ mod tests {
             source: "claude".to_string(),
             hostname: None,
             show_hostname: false,
-            orca_terminal_handle: None,
-            orca_tab_id: None,
+            orca: None,
             session_id: None,
         };
         let json = serde_json::to_string(&data).unwrap();
@@ -1911,8 +1878,7 @@ mod tests {
             source: "".to_string(),
             hostname: None,
             show_hostname: false,
-            orca_terminal_handle: None,
-            orca_tab_id: None,
+            orca: None,
             session_id: None,
         };
         let json = serde_json::to_string(&data).unwrap();
@@ -1953,8 +1919,7 @@ mod tests {
                 source: "claude".to_string(),
                 hostname: None,
                 show_hostname: false,
-                orca_terminal_handle: None,
-                orca_tab_id: None,
+                orca: None,
                 session_id: None,
             });
         }
@@ -1979,8 +1944,7 @@ mod tests {
                 source: "claude".to_string(),
                 hostname: None,
                 show_hostname: false,
-                orca_terminal_handle: None,
-                orca_tab_id: None,
+                orca: None,
                 session_id: None,
             });
             // 존재하지 않는 ID로 retain → 변화 없음
@@ -2006,8 +1970,7 @@ mod tests {
                     source: "claude".to_string(),
                     hostname: None,
                     show_hostname: false,
-                    orca_terminal_handle: None,
-                    orca_tab_id: None,
+                    orca: None,
                     session_id: None,
                 });
             }
@@ -2035,8 +1998,7 @@ mod tests {
             source: "claude".to_string(),
             hostname: None,
             show_hostname: false,
-            orca_terminal_handle: None,
-            orca_tab_id: None,
+            orca: None,
             session_id: None,
         };
         let json = serde_json::to_string(&data).unwrap();

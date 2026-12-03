@@ -513,8 +513,7 @@ pub fn notify_if_recovered(app: &AppHandle, state: &NotificationManagerState) {
             process_tree: Some(vec![]),
             source: "watchdog".into(),
             hostname: None,
-            orca_terminal_handle: None,
-            orca_tab_id: None,
+            orca: None,
             session_id: None,
         };
         crate::notification::show_notification(&app, &state, req);

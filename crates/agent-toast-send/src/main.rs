@@ -115,8 +115,7 @@ fn build_request(args: &SendArgs) -> agent_toast_core::NotifyRequest {
         // Orca tab targeting is resolved against the desktop host's own Orca
         // runtime and its state on that machine, neither of which a remote
         // sender can reach.
-        orca_terminal_handle: None,
-        orca_tab_id: None,
+        orca: None,
         session_id: None,
     }
 }

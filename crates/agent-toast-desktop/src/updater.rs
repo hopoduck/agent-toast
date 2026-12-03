@@ -205,8 +205,7 @@ fn show_update_notification(app: &AppHandle, state: &NotificationManagerState, v
         process_tree: Some(vec![]),
         source: "updater".into(),
         hostname: None,
-        orca_terminal_handle: None,
-        orca_tab_id: None,
+        orca: None,
         session_id: None,
     };
 
@@ -270,8 +269,7 @@ fn show_update_completed_notification(
         process_tree: Some(vec![]),
         source: "updater".into(),
         hostname: None,
-        orca_terminal_handle: None,
-        orca_tab_id: None,
+        orca: None,
         session_id: None,
     };
 

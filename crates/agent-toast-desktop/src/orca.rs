@@ -34,6 +34,7 @@
 //! changed JSON shape all resolve to `None` and leave the caller on the
 //! ordinary window-based behavior.
 
+use agent_toast_core::OrcaSource;
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -205,10 +206,31 @@ struct AppData {
 
 #[derive(Debug, Clone, Deserialize)]
 struct WorkspaceSession {
-    /// The tab the user is looking at, across every workspace. Matches the
-    /// `ORCA_TAB_ID` Orca exports into that tab's terminal.
     #[serde(rename = "activeTabId")]
     active_tab_id: Option<String>,
+    #[serde(rename = "activeWorktreeId")]
+    active_worktree_id: Option<String>,
+}
+
+/// What Orca records as on screen.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct ActiveView {
+    /// The terminal tab the user is looking at, across every workspace.
+    /// Matches the `ORCA_TAB_ID` Orca exports into that tab's terminal. Orca
+    /// records only terminal tabs here: with a chat on screen it is `None`.
+    tab_id: Option<String>,
+    /// The workspace on screen, in the form the runtime's tab RPCs use
+    /// (`<repo id>::<path>`, or `folder:<id>` for a folder workspace).
+    worktree_id: Option<String>,
+}
+
+impl From<WorkspaceSession> for ActiveView {
+    fn from(s: WorkspaceSession) -> Self {
+        ActiveView {
+            tab_id: s.active_tab_id.filter(|id| !id.is_empty()),
+            worktree_id: s.active_worktree_id.filter(|id| !id.is_empty()),
+        }
+    }
 }
 
 fn parse_active_profile_id(text: &str) -> Option<String> {
@@ -218,22 +240,20 @@ fn parse_active_profile_id(text: &str) -> Option<String> {
         .filter(|id| !id.is_empty())
 }
 
-/// Active tab out of the whole legacy `orca-data.json`.
-fn parse_active_tab_id(text: &str) -> Option<String> {
+/// Active view out of the whole legacy `orca-data.json`.
+fn parse_active_view(text: &str) -> Option<ActiveView> {
     serde_json::from_str::<AppData>(text)
         .ok()?
-        .workspace_session?
-        .active_tab_id
-        .filter(|id| !id.is_empty())
+        .workspace_session
+        .map(ActiveView::from)
 }
 
-/// Active tab out of the database's `workspaceSession` document, which holds
+/// Active view out of the database's `workspaceSession` document, which holds
 /// the same object the legacy file nested under that key.
-fn parse_session_active_tab_id(text: &str) -> Option<String> {
+fn parse_session_active_view(text: &str) -> Option<ActiveView> {
     serde_json::from_str::<WorkspaceSession>(text)
-        .ok()?
-        .active_tab_id
-        .filter(|id| !id.is_empty())
+        .ok()
+        .map(ActiveView::from)
 }
 
 /// Where the live profile keeps its state.
@@ -265,14 +285,14 @@ impl StateFile {
         }
     }
 
-    fn read_active_tab_id(&self) -> Option<String> {
+    fn read_active_view(&self) -> Option<ActiveView> {
         match self {
-            StateFile::Db(db) => read_db_active_tab_id(db),
+            StateFile::Db(db) => read_db_active_view(db),
             // A read that lands mid-write parses to `None` and is cached as
             // such; the completed write moves the mtime again, which retries it.
             StateFile::Json(json) => std::fs::read_to_string(json)
                 .ok()
-                .and_then(|text| parse_active_tab_id(&text)),
+                .and_then(|text| parse_active_view(&text)),
         }
     }
 }
@@ -283,7 +303,7 @@ fn wal_path(db: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
-fn read_db_active_tab_id(db: &Path) -> Option<String> {
+fn read_db_active_view(db: &Path) -> Option<ActiveView> {
     use rusqlite::{Connection, OpenFlags};
     let conn = Connection::open_with_flags(
         db,
@@ -291,8 +311,8 @@ fn read_db_active_tab_id(db: &Path) -> Option<String> {
     )
     .ok()?;
     conn.busy_timeout(DB_BUSY_TIMEOUT).ok()?;
-    if let Some(split) = read_split_active_tab_id(&conn) {
-        return split;
+    if let Some(split) = read_split_active_view(&conn) {
+        return Some(split);
     }
     let payload: String = conn
         .query_row(
@@ -301,37 +321,47 @@ fn read_db_active_tab_id(db: &Path) -> Option<String> {
             |row| row.get(0),
         )
         .ok()?;
-    parse_session_active_tab_id(&payload)
+    parse_session_active_view(&payload)
 }
 
-/// Active tab out of the split layout Orca 1.4.x moved `workspaceSession` to:
+/// Active view out of the split layout Orca 1.4.x moved `workspaceSession` to:
 /// one row per top-level key in `profile_state_document_parts`, each payload
 /// that key's JSON value. Once split, the whole-document row stops changing
 /// and keeps the value it had at the split, so a `parts_meta` row decides the
 /// source. `None` means the database predates the split (tables absent or no
-/// meta row); `Some(None)` means split, with no active tab recorded.
-fn read_split_active_tab_id(conn: &rusqlite::Connection) -> Option<Option<String>> {
-    use rusqlite::OptionalExtension;
+/// meta row); a missing part reads as that field unset.
+fn read_split_active_view(conn: &rusqlite::Connection) -> Option<ActiveView> {
     conn.query_row(
         "SELECT 1 FROM profile_state_document_parts_meta WHERE domain = 'workspaceSession'",
         [],
         |_| Ok(()),
     )
     .ok()?;
-    let payload: Option<String> = conn
-        .query_row(
-            "SELECT payload FROM profile_state_document_parts
-             WHERE domain = 'workspaceSession' AND part_key = '[\"activeTabId\"]'",
-            [],
-            |row| row.get(0),
+    let mut stmt = conn
+        .prepare(
+            "SELECT part_key, payload FROM profile_state_document_parts
+             WHERE domain = 'workspaceSession'
+               AND part_key IN ('[\"activeTabId\"]', '[\"activeWorktreeId\"]')",
         )
-        .optional()
         .ok()?;
-    Some(
-        payload
-            .and_then(|p| serde_json::from_str::<Option<String>>(&p).ok().flatten())
-            .filter(|id| !id.is_empty()),
-    )
+    let rows = stmt
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
+        .ok()?;
+    let mut view = ActiveView::default();
+    for (key, payload) in rows.flatten() {
+        let value = serde_json::from_str::<Option<String>>(&payload)
+            .ok()
+            .flatten()
+            .filter(|id| !id.is_empty());
+        match key.as_str() {
+            "[\"activeTabId\"]" => view.tab_id = value,
+            "[\"activeWorktreeId\"]" => view.worktree_id = value,
+            _ => {}
+        }
+    }
+    Some(view)
 }
 
 /// The live profile's persisted state. The database wins when it exists,
@@ -349,47 +379,181 @@ fn state_file() -> Option<StateFile> {
     })
 }
 
-/// Last read of the active tab, keyed by the change marker it came from.
+/// Last read of the active view, keyed by the change marker it came from.
 ///
 /// The tab watcher asks several times a second, so the state is re-read only
 /// once Orca has written to it again.
-static ACTIVE_TAB_CACHE: Mutex<Option<CachedActiveTab>> = Mutex::new(None);
+static ACTIVE_VIEW_CACHE: Mutex<Option<CachedActiveView>> = Mutex::new(None);
 
 #[derive(Debug)]
-struct CachedActiveTab {
+struct CachedActiveView {
     marker: PathBuf,
     modified: SystemTime,
     len: u64,
-    tab_id: Option<String>,
+    view: Option<ActiveView>,
 }
 
-/// Id of the Orca tab currently on screen.
+/// What Orca records as on screen.
 ///
 /// Orca writes this on a debounce, so it can trail the UI by up to a second.
 /// It is also UI state that survives Orca losing focus, and therefore only
 /// means the user is reading that tab when the Orca window holds focus too.
-pub fn active_tab_id() -> Option<String> {
+fn active_view() -> Option<ActiveView> {
     let state = state_file()?;
     let marker = state.change_marker();
     let meta = std::fs::metadata(&marker).ok()?;
     let modified = meta.modified().ok()?;
     let len = meta.len();
 
-    let mut cache = ACTIVE_TAB_CACHE.lock().ok()?;
+    let mut cache = ACTIVE_VIEW_CACHE.lock().ok()?;
     if let Some(cached) = cache.as_ref() {
         if cached.marker == marker && cached.modified == modified && cached.len == len {
-            return cached.tab_id.clone();
+            return cached.view.clone();
         }
     }
 
-    let tab_id = state.read_active_tab_id();
-    *cache = Some(CachedActiveTab {
+    let view = state.read_active_view();
+    *cache = Some(CachedActiveView {
         marker,
         modified,
         len,
-        tab_id: tab_id.clone(),
+        view: view.clone(),
     });
-    tab_id
+    view
+}
+
+/// Id of the Orca terminal tab currently on screen. See [`active_view`].
+fn active_tab_id() -> Option<String> {
+    active_view()?.tab_id
+}
+
+/// The id the runtime's tab RPCs give an Orca chat. The persisted state names
+/// the same tab `structured-agent-session-<id>`, but the RPCs take this form.
+fn agent_session_tab_id(session_id: &str) -> String {
+    format!("agent-session:{session_id}")
+}
+
+/// Bring an Orca chat on screen.
+///
+/// No single runtime call does it. `agentSession.reveal` makes the chat the
+/// active tab of its own workspace but leaves the window on whatever workspace
+/// was showing; `terminal.reveal` moves the window to a workspace and tab but
+/// does not switch to a chat tab by itself. Revealing the chat first and then
+/// the workspace does both. The first call also answers which workspace the
+/// chat lives in, which is exactly what the second one needs.
+fn reveal_agent_session(session_id: &str) -> bool {
+    let Some(revealed) = call(
+        "agentSession.reveal",
+        serde_json::json!({ "sessionId": session_id }),
+    ) else {
+        return false;
+    };
+    let Some(workspace) = revealed.get("workspaceId").and_then(|v| v.as_str()) else {
+        return false;
+    };
+    call(
+        "terminal.reveal",
+        serde_json::json!({
+            "worktreeId": workspace,
+            "tabId": agent_session_tab_id(session_id),
+        }),
+    )
+    .is_some()
+}
+
+/// Workspace of each chat already looked up. A chat stays in the workspace it
+/// was opened in, and the lookup reads every workspace's tabs, so it runs once
+/// per chat rather than on every watcher poll.
+static CHAT_WORKSPACES: Mutex<Option<std::collections::HashMap<String, String>>> = Mutex::new(None);
+
+/// The workspace holding an Orca chat. The chat's agent process carries no
+/// workspace id of its own, so the runtime's tab snapshots are searched.
+fn chat_workspace(session_id: &str) -> Option<String> {
+    if let Some(ws) = CHAT_WORKSPACES
+        .lock()
+        .ok()?
+        .as_ref()
+        .and_then(|m| m.get(session_id).cloned())
+    {
+        return Some(ws);
+    }
+    let all = call("session.tabs.listAll", serde_json::json!({}))?;
+    let ws = workspace_holding_tab(&all, &agent_session_tab_id(session_id))?;
+    CHAT_WORKSPACES
+        .lock()
+        .ok()?
+        .get_or_insert_with(Default::default)
+        .insert(session_id.to_string(), ws.clone());
+    Some(ws)
+}
+
+/// The workspace whose snapshot lists `tab_id`, from a `session.tabs.listAll`
+/// result.
+fn workspace_holding_tab(all: &serde_json::Value, tab_id: &str) -> Option<String> {
+    all.get("snapshots")?
+        .as_array()?
+        .iter()
+        .find(|snap| {
+            snap.get("tabs")
+                .and_then(|t| t.as_array())
+                .is_some_and(|tabs| {
+                    tabs.iter()
+                        .any(|t| t.get("id").and_then(|v| v.as_str()) == Some(tab_id))
+                })
+        })?
+        .get("worktree")?
+        .as_str()
+        .map(str::to_string)
+}
+
+/// Whether an Orca chat is what the window shows: its workspace is the one on
+/// screen and the chat is that workspace's active tab.
+///
+/// The persisted state cannot answer this alone. It records the active
+/// workspace, but its active tab only ever names terminal tabs and goes `None`
+/// while a chat is showing. The workspace's own active tab comes from the
+/// runtime, which reads it from the live UI. Like [`active_view`], this is UI
+/// state and only means the user is reading the chat while Orca has focus.
+fn is_agent_session_on_screen(session_id: &str) -> bool {
+    let Some(ws) = chat_workspace(session_id) else {
+        return false;
+    };
+    if active_view().and_then(|v| v.worktree_id).as_deref() != Some(ws.as_str()) {
+        return false;
+    }
+    call(
+        "session.tabs.list",
+        serde_json::json!({ "worktree": format!("id:{ws}") }),
+    )
+    .and_then(|snap| {
+        snap.get("activeTabId")
+            .and_then(|v| v.as_str())
+            .map(str::to_string)
+    })
+    .is_some_and(|active| active == agent_session_tab_id(session_id))
+}
+
+/// Whether Orca is showing the session a notification came from.
+///
+/// UI state that survives Orca losing focus, so it only means the user is
+/// reading the session while the Orca window holds focus too. A terminal
+/// without a tab id (an older sender) has nothing to compare against and never
+/// counts as on screen, which keeps its notification rather than guessing.
+pub fn is_on_screen(source: &OrcaSource) -> bool {
+    match source {
+        OrcaSource::Terminal { tab_id, .. } => tab_id
+            .as_deref()
+            .is_some_and(|tab| active_tab_id().as_deref() == Some(tab)),
+        OrcaSource::Chat { session_id } => is_agent_session_on_screen(session_id),
+    }
+}
+
+/// Switch Orca to the session a notification came from.
+pub fn bring_to_front(source: &OrcaSource) -> bool {
+    match source {
+        OrcaSource::Terminal { handle, tab_id } => focus_terminal(handle, tab_id.as_deref()),
+        OrcaSource::Chat { session_id } => reveal_agent_session(session_id),
+    }
 }
 
 /// Bring one terminal tab to the front. `navigation: "host"` asks Orca to
@@ -401,7 +565,7 @@ pub fn active_tab_id() -> Option<String> {
 /// detached daemon (seen across an Orca update: the old handle then fails with
 /// `terminal_handle_stale`). The tab id survives that, so a failed focus looks
 /// the tab's current handle up and tries once more.
-pub fn focus_terminal(handle: &str, tab_id: Option<&str>) -> bool {
+fn focus_terminal(handle: &str, tab_id: Option<&str>) -> bool {
     if focus_handle(handle) {
         return true;
     }
@@ -580,8 +744,11 @@ mod tests {
           }
         }"#;
         assert_eq!(
-            parse_active_tab_id(data).as_deref(),
-            Some("62fb1a1d-81be-4eab-ba3b-72930068b1c7")
+            parse_active_view(data),
+            Some(ActiveView {
+                tab_id: Some("62fb1a1d-81be-4eab-ba3b-72930068b1c7".into()),
+                worktree_id: Some("8a6cbd96::C:/git/rust_project/claude-notify".into()),
+            })
         );
     }
 
@@ -591,25 +758,63 @@ mod tests {
           "workspaceSession": { "activeTabId": "tab-1", "somethingNew": 42 },
           "featureAddedLater": { "nested": true }
         }"#;
-        assert_eq!(parse_active_tab_id(data).as_deref(), Some("tab-1"));
+        assert_eq!(
+            parse_active_view(data).and_then(|v| v.tab_id).as_deref(),
+            Some("tab-1")
+        );
     }
 
     #[test]
     fn missing_or_empty_active_tab_yields_none() {
-        assert!(parse_active_tab_id(r#"{"workspaceSession":{}}"#).is_none());
-        assert!(parse_active_tab_id(r#"{"workspaceSession":{"activeTabId":null}}"#).is_none());
-        assert!(parse_active_tab_id(r#"{"workspaceSession":{"activeTabId":""}}"#).is_none());
-        assert!(parse_active_tab_id("{}").is_none());
+        let tab = |text: &str| parse_active_view(text).and_then(|v| v.tab_id);
+        assert!(tab(r#"{"workspaceSession":{}}"#).is_none());
+        assert!(tab(r#"{"workspaceSession":{"activeTabId":null}}"#).is_none());
+        assert!(tab(r#"{"workspaceSession":{"activeTabId":""}}"#).is_none());
+        assert!(tab("{}").is_none());
         // A read that lands mid-write sees truncated JSON.
-        assert!(parse_active_tab_id(r#"{"workspaceSession":{"activeTa"#).is_none());
+        assert!(parse_active_view(r#"{"workspaceSession":{"activeTa"#).is_none());
     }
 
     #[test]
-    fn reads_the_active_tab_from_a_session_document() {
-        let doc = r#"{ "activeRepoId": "r1", "activeTabId": "tab-9", "tabsByWorktree": {} }"#;
-        assert_eq!(parse_session_active_tab_id(doc).as_deref(), Some("tab-9"));
-        assert!(parse_session_active_tab_id(r#"{"activeTabId":""}"#).is_none());
-        assert!(parse_session_active_tab_id("{}").is_none());
+    fn reads_the_active_view_from_a_session_document() {
+        let doc = r#"{ "activeRepoId": "r1", "activeWorktreeId": "folder:f1",
+                       "activeTabId": "tab-9", "tabsByWorktree": {} }"#;
+        assert_eq!(
+            parse_session_active_view(doc),
+            Some(ActiveView {
+                tab_id: Some("tab-9".into()),
+                worktree_id: Some("folder:f1".into()),
+            })
+        );
+        assert_eq!(
+            parse_session_active_view(r#"{"activeTabId":""}"#),
+            Some(ActiveView::default())
+        );
+        assert!(parse_session_active_view("not json").is_none());
+    }
+
+    #[test]
+    fn finds_the_workspace_holding_a_chat() {
+        let all = serde_json::json!({
+            "snapshots": [
+                { "worktree": "r1::C:/a", "tabs": [{ "id": "t1::l1" }] },
+                { "worktree": "folder:f1", "tabs": [
+                    { "id": "agent-session:s1", "type": "agent-session" },
+                    { "id": "agent-session:s2", "type": "agent-session" }
+                ] }
+            ]
+        });
+        assert_eq!(
+            workspace_holding_tab(&all, "agent-session:s2").as_deref(),
+            Some("folder:f1")
+        );
+        assert_eq!(workspace_holding_tab(&all, "agent-session:s9"), None);
+        assert_eq!(workspace_holding_tab(&serde_json::json!({}), "x"), None);
+    }
+
+    #[test]
+    fn chat_tab_ids_use_the_runtime_form() {
+        assert_eq!(agent_session_tab_id("s1"), "agent-session:s1");
     }
 
     #[test]
@@ -643,7 +848,10 @@ mod tests {
             )
             .unwrap();
         assert!(wal_path(&db).exists());
-        assert_eq!(read_db_active_tab_id(&db).as_deref(), Some("tab-1"));
+        assert_eq!(
+            read_db_active_view(&db).and_then(|v| v.tab_id).as_deref(),
+            Some("tab-1")
+        );
 
         writer
             .execute(
@@ -651,7 +859,10 @@ mod tests {
                 [r#"{"activeTabId":"tab-2"}"#],
             )
             .unwrap();
-        assert_eq!(read_db_active_tab_id(&db).as_deref(), Some("tab-2"));
+        assert_eq!(
+            read_db_active_view(&db).and_then(|v| v.tab_id).as_deref(),
+            Some("tab-2")
+        );
 
         drop(writer);
         let _ = std::fs::remove_dir_all(&dir);
@@ -686,19 +897,33 @@ mod tests {
                  INSERT INTO profile_state_document_parts_meta VALUES ('workspaceSession', 1);
                  INSERT INTO profile_state_document_parts VALUES
                    ('workspaceSession', '[\"activeRepoId\"]', 1024, '\"r1\"'),
-                   ('workspaceSession', '[\"activeTabId\"]', 3072, '\"tab-live\"');",
+                   ('workspaceSession', '[\"activeTabId\"]', 3072, '\"tab-live\"'),
+                   ('workspaceSession', '[\"activeWorktreeId\"]', 4096, '\"folder:f1\"');",
             )
             .unwrap();
-        assert_eq!(read_db_active_tab_id(&db).as_deref(), Some("tab-live"));
+        assert_eq!(
+            read_db_active_view(&db),
+            Some(ActiveView {
+                tab_id: Some("tab-live".into()),
+                worktree_id: Some("folder:f1".into()),
+            })
+        );
 
         // Once split, a missing part means no active tab, not "ask the document".
+        // A chat on screen leaves exactly this: a workspace and no tab.
         writer
             .execute(
                 "DELETE FROM profile_state_document_parts WHERE part_key = '[\"activeTabId\"]'",
                 [],
             )
             .unwrap();
-        assert!(read_db_active_tab_id(&db).is_none());
+        assert_eq!(
+            read_db_active_view(&db),
+            Some(ActiveView {
+                tab_id: None,
+                worktree_id: Some("folder:f1".into()),
+            })
+        );
 
         drop(writer);
         let _ = std::fs::remove_dir_all(&dir);
@@ -709,7 +934,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("agent-toast-orca-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let db = dir.join("profile-state.db");
-        assert!(read_db_active_tab_id(&db).is_none());
+        assert!(read_db_active_view(&db).and_then(|v| v.tab_id).is_none());
 
         let writer = rusqlite::Connection::open(&db).unwrap();
         writer
@@ -719,7 +944,7 @@ mod tests {
                  );",
             )
             .unwrap();
-        assert!(read_db_active_tab_id(&db).is_none());
+        assert!(read_db_active_view(&db).and_then(|v| v.tab_id).is_none());
 
         drop(writer);
         let _ = std::fs::remove_dir_all(&dir);

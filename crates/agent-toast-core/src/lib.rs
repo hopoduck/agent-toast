@@ -6,4 +6,4 @@ pub mod hook_config;
 pub mod ide;
 pub mod wire;
 
-pub use wire::NotifyRequest;
+pub use wire::{NotifyRequest, OrcaSource};

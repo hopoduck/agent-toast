@@ -46,30 +46,18 @@ pub struct NotifyRequest {
     #[serde(default)]
     pub hostname: Option<String>,
 
-    /// Orca terminal handle (`ORCA_TERMINAL_HANDLE`) when the hook ran inside a
-    /// terminal managed by the Orca app.
+    /// The Orca session the hook ran in, `None` outside Orca.
     ///
     /// Orca runs every session in a single window owned by a process that is
-    /// not in the session's parent chain (the shell's parent is a detached
-    /// `orca-terminal-daemon.exe`), and every tab shares that one window with
-    /// the constant title `Orca`. Neither the process tree nor the window title
-    /// can tell two Orca sessions apart, so this handle is the only thing that
-    /// identifies the exact session. The desktop app hands it back to the Orca
-    /// runtime to switch to that session when the toast is clicked.
-    #[serde(default)]
-    pub orca_terminal_handle: Option<String>,
-
-    /// Orca tab id (`ORCA_TAB_ID`) when the hook ran inside a terminal managed
-    /// by the Orca app.
+    /// not in the session's parent chain, and every tab shares that one window
+    /// with the constant title `Orca`. Neither the process tree nor the window
+    /// title can tell two Orca sessions apart, so this is the only thing that
+    /// identifies the exact session.
     ///
-    /// Sits one level above [`Self::orca_terminal_handle`]: the handle names a
-    /// terminal, this names the tab holding it. Deciding whether the user is
-    /// already looking at a session means comparing against the tab Orca
-    /// records as active, and that record is a tab id, so the id has to travel
-    /// with the request. A split tab shows both of its terminals at once, which
-    /// makes the tab the right granularity for that question anyway.
+    /// The CLI and the desktop app are the same executable, so both ends of
+    /// the pipe always agree on this shape. A remote sender never sets it.
     #[serde(default)]
-    pub orca_tab_id: Option<String>,
+    pub orca: Option<OrcaSource>,
 
     /// Agent session id (`session_id` from the hook's stdin JSON, sent by both
     /// Claude Code and Codex).
@@ -81,6 +69,51 @@ pub struct NotifyRequest {
     /// older sender), and then every toast stands on its own.
     #[serde(default)]
     pub session_id: Option<String>,
+}
+
+/// Where inside Orca a notification came from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum OrcaSource {
+    /// A terminal tab, from the env vars Orca exports into every managed
+    /// terminal.
+    Terminal {
+        /// `ORCA_TERMINAL_HANDLE`: names the terminal, and is what a toast
+        /// click hands back to the runtime to switch to it.
+        handle: String,
+        /// `ORCA_TAB_ID`: names the tab holding that terminal. Orca records
+        /// the tab on screen by this id, so it decides whether the user is
+        /// already looking at the session. A split tab shows both of its
+        /// terminals at once, which makes the tab the right granularity.
+        #[serde(default)]
+        tab_id: Option<String>,
+    },
+    /// A chat tab. A chat runs its agent with no terminal behind it, so
+    /// neither terminal var exists there.
+    Chat {
+        /// `ORCA_AGENT_SESSION_ID`: the chat's tab is `agent-session:<id>`,
+        /// and this is what the runtime takes to bring the chat on screen.
+        session_id: String,
+    },
+}
+
+impl OrcaSource {
+    /// Read the session from Orca's env vars through `get`, so the caller
+    /// decides where they come from (the process environment in the CLI).
+    ///
+    /// A terminal wins over a chat: Orca strips the chat var from every
+    /// terminal it spawns, so seeing both would only mean a leaked variable,
+    /// and the terminal is the narrower identity. Empty values count as unset.
+    pub fn from_vars(get: impl Fn(&str) -> Option<String>) -> Option<Self> {
+        let var = |key: &str| get(key).filter(|v| !v.is_empty());
+        if let Some(handle) = var("ORCA_TERMINAL_HANDLE") {
+            return Some(OrcaSource::Terminal {
+                handle,
+                tab_id: var("ORCA_TAB_ID"),
+            });
+        }
+        var("ORCA_AGENT_SESSION_ID").map(|session_id| OrcaSource::Chat { session_id })
+    }
 }
 
 fn default_source() -> String {
@@ -108,8 +141,7 @@ mod tests {
             process_tree: None,
             source: "claude".into(),
             hostname: None,
-            orca_terminal_handle: None,
-            orca_tab_id: None,
+            orca: None,
             session_id: None,
         }
     }
@@ -139,8 +171,7 @@ mod tests {
             process_tree: Some(vec![100, 200, 300]),
             source: "claude".into(),
             hostname: None,
-            orca_terminal_handle: None,
-            orca_tab_id: None,
+            orca: None,
             session_id: None,
         };
         let json = serde_json::to_string(&req).unwrap();
@@ -241,8 +272,7 @@ mod tests {
             process_tree: Some(tree.clone()),
             source: "claude".into(),
             hostname: None,
-            orca_terminal_handle: None,
-            orca_tab_id: None,
+            orca: None,
             session_id: None,
         };
         let json = serde_json::to_string(&req).unwrap();
@@ -261,8 +291,7 @@ mod tests {
             process_tree: None,
             source: "claude".into(),
             hostname: None,
-            orca_terminal_handle: None,
-            orca_tab_id: None,
+            orca: None,
             session_id: None,
         };
         let json = serde_json::to_string(&req).unwrap();
@@ -284,8 +313,7 @@ mod tests {
             process_tree: None,
             source: "claude".into(),
             hostname: None,
-            orca_terminal_handle: None,
-            orca_tab_id: None,
+            orca: None,
             session_id: None,
         };
         let json = serde_json::to_string(&req).unwrap();
@@ -304,8 +332,7 @@ mod tests {
             process_tree: None,
             source: "claude".into(),
             hostname: None,
-            orca_terminal_handle: None,
-            orca_tab_id: None,
+            orca: None,
             session_id: None,
         };
         let json = serde_json::to_string(&req).unwrap();
@@ -324,8 +351,7 @@ mod tests {
             process_tree: None,
             source: "updater".into(),
             hostname: None,
-            orca_terminal_handle: None,
-            orca_tab_id: None,
+            orca: None,
             session_id: None,
         };
         assert_eq!(req.pid, 0);
@@ -342,8 +368,7 @@ mod tests {
             process_tree: None,
             source: "claude".into(),
             hostname: None,
-            orca_terminal_handle: None,
-            orca_tab_id: None,
+            orca: None,
             session_id: None,
         };
         assert_eq!(req.event, "");
@@ -379,8 +404,7 @@ mod tests {
             process_tree: Some(vec![1, 2, 3]),
             source: "claude".into(),
             hostname: None,
-            orca_terminal_handle: None,
-            orca_tab_id: None,
+            orca: None,
             session_id: None,
         };
         let cloned = req.clone();
@@ -410,8 +434,7 @@ mod tests {
             alt_title_hint: None,
             process_tree: None,
             source: "claude".into(),
-            orca_terminal_handle: None,
-            orca_tab_id: None,
+            orca: None,
             session_id: None,
             hostname: Some("prod-vps-01".into()),
         };
@@ -431,8 +454,7 @@ mod tests {
             alt_title_hint: None,
             process_tree: None,
             source: "claude".into(),
-            orca_terminal_handle: None,
-            orca_tab_id: None,
+            orca: None,
             session_id: None,
             hostname: Some("회사-서버-01".into()),
         };
@@ -451,8 +473,7 @@ mod tests {
             alt_title_hint: None,
             process_tree: None,
             source: "claude".into(),
-            orca_terminal_handle: None,
-            orca_tab_id: None,
+            orca: None,
             session_id: None,
             hostname: Some(String::new()),
         };
@@ -462,40 +483,107 @@ mod tests {
     }
 
     #[test]
-    fn orca_terminal_handle_defaults_to_none_for_older_senders() {
+    fn orca_defaults_to_none_for_requests_without_it() {
         let json = r#"{"pid":1,"event":"task_complete"}"#;
         let req: NotifyRequest = serde_json::from_str(json).unwrap();
-        assert!(req.orca_terminal_handle.is_none());
+        assert!(req.orca.is_none());
     }
 
     #[test]
-    fn orca_terminal_handle_roundtrip() {
+    fn orca_terminal_roundtrip() {
         let mut req = make_request("task_complete");
-        req.orca_terminal_handle = Some("term_58587268-a61f-4403-b66f-f38f080ba252".into());
+        req.orca = Some(OrcaSource::Terminal {
+            handle: "term_58587268-a61f-4403-b66f-f38f080ba252".into(),
+            tab_id: Some("62fb1a1d-81be-4eab-ba3b-72930068b1c7".into()),
+        });
         let json = serde_json::to_string(&req).unwrap();
         let decoded: NotifyRequest = serde_json::from_str(&json).unwrap();
+        assert_eq!(decoded.orca, req.orca);
+    }
+
+    #[test]
+    fn orca_chat_roundtrip() {
+        let mut req = make_request("task_complete");
+        req.orca = Some(OrcaSource::Chat {
+            session_id: "6921c3f7-00d3-45e1-b380-f1d8cbf2038f".into(),
+        });
+        let json = serde_json::to_string(&req).unwrap();
+        let decoded: NotifyRequest = serde_json::from_str(&json).unwrap();
+        assert_eq!(decoded.orca, req.orca);
+    }
+
+    #[test]
+    fn orca_is_tagged_by_kind_on_the_wire() {
+        let chat = serde_json::to_value(OrcaSource::Chat {
+            session_id: "s1".into(),
+        })
+        .unwrap();
         assert_eq!(
-            decoded.orca_terminal_handle.as_deref(),
-            Some("term_58587268-a61f-4403-b66f-f38f080ba252")
+            chat,
+            serde_json::json!({ "kind": "chat", "session_id": "s1" })
+        );
+
+        // A terminal without a tab id still parses (the id is optional).
+        let terminal: OrcaSource =
+            serde_json::from_str(r#"{"kind":"terminal","handle":"term_a"}"#).unwrap();
+        assert_eq!(
+            terminal,
+            OrcaSource::Terminal {
+                handle: "term_a".into(),
+                tab_id: None,
+            }
+        );
+    }
+
+    fn vars<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
+        move |key| {
+            pairs
+                .iter()
+                .find(|(k, _)| *k == key)
+                .map(|(_, v)| v.to_string())
+        }
+    }
+
+    #[test]
+    fn orca_source_from_terminal_vars() {
+        let got = OrcaSource::from_vars(vars(&[
+            ("ORCA_TERMINAL_HANDLE", "term_a"),
+            ("ORCA_TAB_ID", "tab-1"),
+        ]));
+        assert_eq!(
+            got,
+            Some(OrcaSource::Terminal {
+                handle: "term_a".into(),
+                tab_id: Some("tab-1".into()),
+            })
         );
     }
 
     #[test]
-    fn orca_tab_id_defaults_to_none_for_older_senders() {
-        let json = r#"{"pid":1,"event":"task_complete"}"#;
-        let req: NotifyRequest = serde_json::from_str(json).unwrap();
-        assert!(req.orca_tab_id.is_none());
+    fn orca_source_from_chat_var() {
+        let got = OrcaSource::from_vars(vars(&[("ORCA_AGENT_SESSION_ID", "s1")]));
+        assert_eq!(
+            got,
+            Some(OrcaSource::Chat {
+                session_id: "s1".into()
+            })
+        );
     }
 
     #[test]
-    fn orca_tab_id_roundtrip() {
-        let mut req = make_request("task_complete");
-        req.orca_tab_id = Some("62fb1a1d-81be-4eab-ba3b-72930068b1c7".into());
-        let json = serde_json::to_string(&req).unwrap();
-        let decoded: NotifyRequest = serde_json::from_str(&json).unwrap();
-        assert_eq!(
-            decoded.orca_tab_id.as_deref(),
-            Some("62fb1a1d-81be-4eab-ba3b-72930068b1c7")
-        );
+    fn orca_source_prefers_the_terminal_and_ignores_empty_vars() {
+        let both = OrcaSource::from_vars(vars(&[
+            ("ORCA_TERMINAL_HANDLE", "term_a"),
+            ("ORCA_AGENT_SESSION_ID", "s1"),
+        ]));
+        assert!(matches!(both, Some(OrcaSource::Terminal { .. })));
+
+        let empty = OrcaSource::from_vars(vars(&[
+            ("ORCA_TERMINAL_HANDLE", ""),
+            ("ORCA_TAB_ID", "tab-1"),
+            ("ORCA_AGENT_SESSION_ID", ""),
+        ]));
+        assert_eq!(empty, None);
+        assert_eq!(OrcaSource::from_vars(vars(&[])), None);
     }
 }
