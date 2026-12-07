@@ -1,5 +1,6 @@
 use std::fs;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use chrono::{DateTime, Utc};
 use log::{debug, error, info};
@@ -114,6 +115,24 @@ fn is_newer(current: &str, latest: &str) -> bool {
     }
 }
 
+/// GitHub 최신 릴리스의 태그를 가져온다. 호출 스레드를 최대 10초 막는다.
+fn fetch_latest_tag() -> Result<String, String> {
+    let client = reqwest::blocking::Client::builder()
+        .timeout(std::time::Duration::from_secs(10))
+        .build()
+        .map_err(|e| format!("Failed to create HTTP client: {e}"))?;
+
+    let release: GithubRelease = client
+        .get("https://api.github.com/repos/hopoduck/agent-toast/releases/latest")
+        .header("User-Agent", "agent-toast-updater")
+        .send()
+        .map_err(|e| format!("Failed to fetch: {e}"))?
+        .json()
+        .map_err(|e| format!("Failed to parse response: {e}"))?;
+
+    Ok(release.tag_name)
+}
+
 pub fn check_for_updates(app: &AppHandle, state: &NotificationManagerState) {
     if !should_check() {
         debug!("Skipping check, not enough time passed");
@@ -125,32 +144,10 @@ pub fn check_for_updates(app: &AppHandle, state: &NotificationManagerState) {
     std::thread::spawn(move || {
         info!("Checking for updates...");
 
-        let client = match reqwest::blocking::Client::builder()
-            .timeout(std::time::Duration::from_secs(10))
-            .build()
-        {
-            Ok(c) => c,
+        let latest = match fetch_latest_tag() {
+            Ok(tag) => tag,
             Err(e) => {
-                error!("Failed to create HTTP client: {}", e);
-                return;
-            }
-        };
-
-        let resp = client
-            .get("https://api.github.com/repos/hopoduck/agent-toast/releases/latest")
-            .header("User-Agent", "agent-toast-updater")
-            .send();
-
-        let release: GithubRelease = match resp {
-            Ok(r) => match r.json() {
-                Ok(j) => j,
-                Err(e) => {
-                    error!("Failed to parse response: {}", e);
-                    return;
-                }
-            },
-            Err(e) => {
-                error!("Failed to fetch: {}", e);
+                error!("{e}");
                 return;
             }
         };
@@ -158,22 +155,91 @@ pub fn check_for_updates(app: &AppHandle, state: &NotificationManagerState) {
         mark_checked();
 
         let current_version = app.package_info().version.to_string();
-        info!("Current: {}, Latest: {}", current_version, release.tag_name);
+        info!("Current: {}, Latest: {}", current_version, latest);
 
-        if is_newer(&current_version, &release.tag_name) {
-            if is_snoozed(&release.tag_name) {
-                debug!(
-                    "Update {} is snoozed, skipping notification",
-                    release.tag_name
-                );
+        if is_newer(&current_version, &latest) {
+            if is_snoozed(&latest) {
+                debug!("Update {} is snoozed, skipping notification", latest);
                 return;
             }
             info!("New version available!");
-            show_update_notification(&app, &state, &release.tag_name);
+            show_update_notification(&app, &state, &latest);
         } else {
             debug!("Already up to date");
         }
     });
+}
+
+/// 수동 체크가 이미 돌고 있는지. 느린 네트워크에서 메뉴를 연달아 눌러도
+/// 결과 토스트가 한 번만 뜨게 한다.
+static MANUAL_CHECK_RUNNING: AtomicBool = AtomicBool::new(false);
+
+/// 트레이 메뉴의 "업데이트 확인". 사용자가 직접 누른 것이므로 체크 간격과 스누즈를
+/// 무시하고, 새 버전이 없거나 조회에 실패해도 결과를 토스트로 알린다.
+pub fn check_for_updates_manual(app: &AppHandle, state: &NotificationManagerState) {
+    if MANUAL_CHECK_RUNNING.swap(true, Ordering::SeqCst) {
+        debug!("Manual check already running");
+        return;
+    }
+
+    let app = app.clone();
+    let state = state.clone();
+    std::thread::spawn(move || {
+        info!("Checking for updates (manual)...");
+        let current_version = app.package_info().version.to_string();
+        let english = crate::setup::read_locale() == "en";
+
+        match fetch_latest_tag() {
+            Ok(latest) => {
+                mark_checked();
+                info!("Current: {}, Latest: {}", current_version, latest);
+                if is_newer(&current_version, &latest) {
+                    show_update_notification(&app, &state, &latest);
+                } else {
+                    let message = if english {
+                        format!("You're up to date (v{current_version})")
+                    } else {
+                        format!("최신 버전입니다 (v{current_version})")
+                    };
+                    show_updater_toast(&app, &state, "task_complete", message);
+                }
+            }
+            Err(e) => {
+                error!("{e}");
+                let message = if english {
+                    "Couldn't check for updates. Check your network connection."
+                } else {
+                    "업데이트를 확인하지 못했습니다. 네트워크 연결을 확인해주세요."
+                };
+                show_updater_toast(&app, &state, "error", message.to_string());
+            }
+        }
+
+        MANUAL_CHECK_RUNNING.store(false, Ordering::SeqCst);
+    });
+}
+
+/// 업데이터가 스스로 띄우는 토스트. 띄운 주인이 되는 창이 없으므로 pid 0, 빈 트리.
+fn show_updater_toast(
+    app: &AppHandle,
+    state: &NotificationManagerState,
+    event: &str,
+    message: String,
+) {
+    let req = NotifyRequest {
+        pid: 0,
+        event: event.to_string(),
+        message: Some(message),
+        title_hint: Some("Agent Toast".to_string()),
+        alt_title_hint: None,
+        process_tree: Some(vec![]),
+        source: "updater".into(),
+        hostname: None,
+        orca: None,
+        session_id: None,
+    };
+
+    show_notification(app, state, req);
 }
 
 fn show_update_notification(app: &AppHandle, state: &NotificationManagerState, version: &str) {
@@ -196,20 +262,7 @@ fn show_update_notification(app: &AppHandle, state: &NotificationManagerState, v
         ),
     };
 
-    let req = NotifyRequest {
-        pid: 0,
-        event: "update_available".to_string(),
-        message: Some(message),
-        title_hint: Some("Agent Toast".to_string()),
-        alt_title_hint: None,
-        process_tree: Some(vec![]),
-        source: "updater".into(),
-        hostname: None,
-        orca: None,
-        session_id: None,
-    };
-
-    show_notification(app, state, req);
+    show_updater_toast(app, state, "update_available", message);
 }
 
 #[tauri::command]
@@ -260,20 +313,7 @@ fn show_update_completed_notification(
         _ => format!("v{}(으)로 업데이트되었습니다!", version),
     };
 
-    let req = NotifyRequest {
-        pid: 0,
-        event: "task_complete".to_string(),
-        message: Some(message),
-        title_hint: Some("Agent Toast".to_string()),
-        alt_title_hint: None,
-        process_tree: Some(vec![]),
-        source: "updater".into(),
-        hostname: None,
-        orca: None,
-        session_id: None,
-    };
-
-    show_notification(app, state, req);
+    show_updater_toast(app, state, "task_complete", message);
 }
 
 #[cfg(test)]

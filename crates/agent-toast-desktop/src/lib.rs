@@ -81,19 +81,26 @@ pub fn sync_http_server(app: &AppHandle) -> Result<(), String> {
 /// Holds tray menu items so we can update their text at runtime.
 pub struct TrayMenuState {
     pub settings_item: MenuItem<tauri::Wry>,
+    pub update_item: MenuItem<tauri::Wry>,
     pub restart_item: MenuItem<tauri::Wry>,
     pub quit_item: MenuItem<tauri::Wry>,
 }
 
+/// Tray menu labels for a locale: (settings, check for updates, restart, quit).
+fn tray_labels(locale: &str) -> (&'static str, &'static str, &'static str, &'static str) {
+    match locale {
+        "en" => ("Settings", "Check for Updates", "Restart", "Quit"),
+        _ => ("설정", "업데이트 확인", "재시작", "종료"),
+    }
+}
+
 /// Update tray menu text to match the current locale.
 pub fn update_tray_locale(app: &AppHandle) {
-    let locale = setup::read_locale();
-    let (label_settings, label_restart, label_quit) = match locale.as_str() {
-        "en" => ("Settings", "Restart", "Quit"),
-        _ => ("설정", "재시작", "종료"),
-    };
+    let (label_settings, label_update, label_restart, label_quit) =
+        tray_labels(&setup::read_locale());
     if let Some(state) = app.try_state::<TrayMenuState>() {
         let _ = state.settings_item.set_text(label_settings);
+        let _ = state.update_item.set_text(label_update);
         let _ = state.restart_item.set_text(label_restart);
         let _ = state.quit_item.set_text(label_quit);
     }
@@ -478,21 +485,21 @@ pub fn run_app(initial_request: Option<NotifyRequest>, open_setup: bool) {
 
             // System tray
             let tray_handle = handle.clone();
-            let locale = setup::read_locale();
-            let (label_settings, label_restart, label_quit) = match locale.as_str() {
-                "en" => ("Settings", "Restart", "Quit"),
-                _ => ("설정", "재시작", "종료"),
-            };
+            let (label_settings, label_update, label_restart, label_quit) =
+                tray_labels(&setup::read_locale());
             let settings_item = MenuItemBuilder::with_id("settings", label_settings).build(app)?;
+            let update_item = MenuItemBuilder::with_id("check_update", label_update).build(app)?;
             let restart_item = MenuItemBuilder::with_id("restart", label_restart).build(app)?;
             let quit_item = MenuItemBuilder::with_id("quit", label_quit).build(app)?;
             app.manage(TrayMenuState {
                 settings_item: settings_item.clone(),
+                update_item: update_item.clone(),
                 restart_item: restart_item.clone(),
                 quit_item: quit_item.clone(),
             });
             let menu = MenuBuilder::new(app)
                 .item(&settings_item)
+                .item(&update_item)
                 .separator()
                 .item(&restart_item)
                 .item(&quit_item)
@@ -521,6 +528,10 @@ pub fn run_app(initial_request: Option<NotifyRequest>, open_setup: bool) {
                 })
                 .on_menu_event(move |app, event| match event.id().as_ref() {
                     "settings" => open_setup_window(app),
+                    "check_update" => updater::check_for_updates_manual(
+                        app,
+                        app.state::<NotificationManagerState>().inner(),
+                    ),
                     "restart" => {
                         stats::flush(&app.state::<stats::StatsState>().inner().clone());
                         app.restart()
