@@ -819,6 +819,131 @@ pub fn get_monitor_work_area(_monitor_value: &str) -> (f64, f64, f64, f64) {
     (0.0, 0.0, 1920.0, 1080.0)
 }
 
+/// PID of the desktop shell (`explorer.exe`), or `None` when this session has
+/// no shell window (a service session, or Explorer is restarting).
+#[cfg(windows)]
+fn shell_pid() -> Option<u32> {
+    use windows::Win32::UI::WindowsAndMessaging::GetShellWindow;
+
+    let hwnd = unsafe { GetShellWindow() };
+    if hwnd.0.is_null() {
+        return None;
+    }
+    let mut pid = 0u32;
+    unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+    (pid != 0).then_some(pid)
+}
+
+/// `CreateProcessW` with no window and none of our handles. With `parent`, the
+/// new process is created as that process's child instead of ours. Returns the
+/// new PID.
+///
+/// `bInheritHandles` stays FALSE: Rust's `Command::spawn()` always passes TRUE,
+/// and a daemon holding Claude Code's pipe handles keeps the hook from finishing.
+#[cfg(windows)]
+fn create_process(
+    command_line: &str,
+    parent: Option<&windows::Win32::Foundation::HANDLE>,
+) -> Option<u32> {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{
+        CreateProcessW, DeleteProcThreadAttributeList, InitializeProcThreadAttributeList,
+        UpdateProcThreadAttribute, CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW,
+        EXTENDED_STARTUPINFO_PRESENT, LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_INFORMATION,
+        PROC_THREAD_ATTRIBUTE_PARENT_PROCESS, STARTUPINFOEXW, STARTUPINFOW,
+    };
+
+    let mut cmd: Vec<u16> = command_line
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut si = STARTUPINFOEXW::default();
+    si.StartupInfo.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
+    let mut flags = CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW;
+    // Memory behind the attribute list. `usize` cells keep it pointer-aligned,
+    // and it has to stay alive until the process is created.
+    let mut list_cells: Vec<usize> = Vec::new();
+
+    unsafe {
+        if let Some(parent) = parent {
+            // The sizing call always reports failure; only `size` matters
+            let mut size = 0usize;
+            let _ = InitializeProcThreadAttributeList(None, 1, None, &mut size);
+            list_cells.resize(size.div_ceil(std::mem::size_of::<usize>()), 0);
+            let list = LPPROC_THREAD_ATTRIBUTE_LIST(list_cells.as_mut_ptr().cast());
+            InitializeProcThreadAttributeList(Some(list), 1, None, &mut size).ok()?;
+            si.lpAttributeList = list;
+            si.StartupInfo.cb = std::mem::size_of::<STARTUPINFOEXW>() as u32;
+            flags |= EXTENDED_STARTUPINFO_PRESENT;
+            if UpdateProcThreadAttribute(
+                list,
+                0,
+                PROC_THREAD_ATTRIBUTE_PARENT_PROCESS as usize,
+                Some(std::ptr::from_ref(parent).cast()),
+                std::mem::size_of_val(parent),
+                None,
+                None,
+            )
+            .is_err()
+            {
+                DeleteProcThreadAttributeList(list);
+                return None;
+            }
+        }
+
+        let mut pi = PROCESS_INFORMATION::default();
+        let created = CreateProcessW(
+            None,
+            Some(windows::core::PWSTR(cmd.as_mut_ptr())),
+            None,
+            None,
+            false,
+            flags,
+            None,
+            None,
+            &si.StartupInfo,
+            &mut pi,
+        );
+        if !si.lpAttributeList.0.is_null() {
+            DeleteProcThreadAttributeList(si.lpAttributeList);
+        }
+        created.ok()?;
+        let _ = CloseHandle(pi.hProcess);
+        let _ = CloseHandle(pi.hThread);
+        Some(pi.dwProcessId)
+    }
+}
+
+/// Start `command_line` as a process that outlives whatever launched us, and
+/// return its PID.
+///
+/// A process is born into its parent's job objects, and a hook runs inside the
+/// job of its terminal session. Orca ends that job when the session is closed
+/// (`TerminateJobObject`), so a daemon started by a `SessionStart` hook died
+/// with the session that happened to start it, and no toast showed until some
+/// other session started. The job refuses `CREATE_BREAKAWAY_FROM_JOB`, which
+/// leaves naming another parent: the desktop shell is in no job. Environment
+/// and working directory still come from this process.
+///
+/// Without a shell to borrow (none in this session, or it cannot be opened),
+/// this falls back to an ordinary child.
+#[cfg(windows)]
+pub fn spawn_detached(command_line: &str) -> Option<u32> {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{OpenProcess, PROCESS_CREATE_PROCESS};
+
+    let under_shell = shell_pid()
+        .and_then(|pid| unsafe { OpenProcess(PROCESS_CREATE_PROCESS, false, pid) }.ok())
+        .and_then(|shell| {
+            let pid = create_process(command_line, Some(&shell));
+            unsafe {
+                let _ = CloseHandle(shell);
+            }
+            pid
+        });
+    under_shell.or_else(|| create_process(command_line, None))
+}
+
 // Non-windows stubs
 #[cfg(not(windows))]
 pub fn get_process_tree(_start_pid: u32) -> Vec<u32> {
@@ -853,6 +978,47 @@ pub fn get_work_area() -> (f64, f64, f64, f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Parent PID of `pid` as the system's process list has it.
+    #[cfg(windows)]
+    fn parent_of(pid: u32) -> Option<u32> {
+        let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }.ok()?;
+        let mut entry = PROCESSENTRY32W {
+            dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        let mut found = None;
+        unsafe {
+            let mut more = Process32FirstW(snapshot, &mut entry).is_ok();
+            while more {
+                if entry.th32ProcessID == pid {
+                    found = Some(entry.th32ParentProcessID);
+                    break;
+                }
+                more = Process32NextW(snapshot, &mut entry).is_ok();
+            }
+            let _ = windows::Win32::Foundation::CloseHandle(snapshot);
+        }
+        found
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn spawn_detached_makes_the_desktop_shell_the_parent() {
+        // A CI runner has no desktop shell to borrow, so there is nothing to check
+        let Some(shell) = shell_pid() else { return };
+        // ping keeps itself alive for about two seconds, then goes away on its own
+        let pid = spawn_detached("ping.exe -n 3 127.0.0.1").expect("process starts");
+        assert_ne!(pid, std::process::id());
+        assert_eq!(parent_of(pid), Some(shell));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn create_process_without_a_parent_stays_our_child() {
+        let pid = create_process("ping.exe -n 3 127.0.0.1", None).expect("process starts");
+        assert_eq!(parent_of(pid), Some(std::process::id()));
+    }
 
     #[test]
     fn score_exact_segment_beats_app_suffix() {

@@ -223,47 +223,12 @@ fn main() {
             }
         }
 
-        // Spawn detached daemon using CreateProcessW with bInheritHandles=FALSE.
-        // Rust's Command::spawn() always sets bInheritHandles=TRUE, which causes
-        // the child to inherit Claude Code's pipe handles — preventing hook completion.
+        // The daemon must not die with the terminal session whose hook started
+        // it, so it is created outside this process's job (see `spawn_detached`).
         #[cfg(windows)]
         {
-            use windows::Win32::Foundation::CloseHandle;
-            use windows::Win32::System::Threading::{
-                CreateProcessW, PROCESS_CREATION_FLAGS, PROCESS_INFORMATION, STARTUPINFOW,
-            };
-
             let exe = std::env::current_exe().unwrap_or_default();
-            let cmd = format!("\"{}\" --daemon-run", exe.display());
-            let mut cmd_wide: Vec<u16> = cmd.encode_utf16().chain(std::iter::once(0)).collect();
-
-            let si = STARTUPINFOW {
-                cb: std::mem::size_of::<STARTUPINFOW>() as u32,
-                ..Default::default()
-            };
-            let mut pi = PROCESS_INFORMATION::default();
-
-            const FLAGS: u32 = 0x0000_0200 // CREATE_NEW_PROCESS_GROUP
-                             | 0x0800_0000; // CREATE_NO_WINDOW
-
-            unsafe {
-                let ok = CreateProcessW(
-                    None,
-                    Some(windows::core::PWSTR(cmd_wide.as_mut_ptr())),
-                    None,
-                    None,
-                    false, // bInheritHandles = FALSE
-                    PROCESS_CREATION_FLAGS(FLAGS),
-                    None,
-                    None,
-                    &si,
-                    &mut pi,
-                );
-                if ok.is_ok() {
-                    let _ = CloseHandle(pi.hProcess);
-                    let _ = CloseHandle(pi.hThread);
-                }
-            }
+            let _ = win32::spawn_detached(&format!("\"{}\" --daemon-run", exe.display()));
         }
         #[cfg(not(windows))]
         {
