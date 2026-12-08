@@ -24,7 +24,7 @@ pnpm release                # Release build with updater artifacts (requires TAU
 # Rust (workspace)
 cargo fmt --check --all                                    # Format check
 cargo clippy --workspace --all-targets -- -D warnings      # Lint check (CI enforces -D warnings)
-cargo test --workspace                                     # Run all tests
+cargo test --workspace                                     # Run all tests (add `-- --include-ignored` for the 0.0.0.0 ones)
 cargo test -p <crate> <test_name>                          # Run a specific test in a specific crate
 
 # TypeScript
@@ -33,7 +33,7 @@ pnpm vue-tsc --noEmit                                      # Type check only
 
 ### CI Checks (GitHub Actions)
 
-On push/PR to `master`, the `check.yml` workflow runs on `windows-latest`: `cargo fmt --check --all`, `cargo clippy --workspace -- -D warnings`, `cargo test --workspace`, `pnpm vue-tsc --noEmit`. A second `check-send-linux` job on `ubuntu-latest` verifies `agent-toast-send` builds for `x86_64-unknown-linux-musl` and runs the `agent-toast-send` / `agent-toast-core` tests on Linux. All must pass before merge.
+On push/PR to `master`, the `check.yml` workflow runs on `windows-latest`: `cargo fmt --check --all`, `cargo clippy --workspace -- -D warnings`, `cargo test --workspace -- --include-ignored`, `pnpm vue-tsc --noEmit`. Tests that listen on `0.0.0.0` are `#[ignore]`d so a local `cargo test` raises no Windows Firewall prompt (the test exe's hashed name and per-worktree path make Windows ask again each time); only CI runs them. A second `check-send-linux` job on `ubuntu-latest` verifies `agent-toast-send` builds for `x86_64-unknown-linux-musl` and runs the `agent-toast-send` / `agent-toast-core` tests on Linux. All must pass before merge.
 
 `release.yml` runs on `v*` tag push (or manual `workflow_dispatch`): builds the signed updater artifacts and publishes a GitHub Release. The release body's changelog is delimited by `<!-- changelog:start -->` / `<!-- changelog:end -->` markers, which the in-app updater (`changelog.rs`) extracts to show "what's new".
 

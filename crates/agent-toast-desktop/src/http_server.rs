@@ -252,7 +252,13 @@ mod tests {
     /// Regression: tiny_http's Drop tries to self-connect to its bind address
     /// to unblock the internal acceptor; on Windows that fails when bound to
     /// 0.0.0.0, leaving the listener alive. We compensate by waking via 127.0.0.1.
+    ///
+    /// Ignored by default: listening on 0.0.0.0 makes Windows Firewall ask
+    /// about the test exe, and it asks again for every worktree and every
+    /// rebuild that changes the exe's hashed name. CI runs it
+    /// (`--include-ignored` in check.yml).
     #[test]
+    #[ignore = "listens on 0.0.0.0, which raises a Windows Firewall prompt; CI runs it"]
     fn stop_releases_wildcard_bind() {
         let port = pick_free_port();
         let addr = format!("0.0.0.0:{}", port);

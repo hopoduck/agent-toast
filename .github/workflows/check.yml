@@ -42,8 +42,10 @@ jobs:
       - name: Rust clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
 
+      # --include-ignored: tests that listen on 0.0.0.0 are ignored locally
+      # (Windows Firewall prompt) and run only here
       - name: Rust tests
-        run: cargo test --workspace
+        run: cargo test --workspace -- --include-ignored
 
       # Frontend checks
       - name: TypeScript type check
