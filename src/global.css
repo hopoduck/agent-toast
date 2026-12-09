@@ -92,6 +92,51 @@
   --font-mono:
     "D2Coding", "D2Coding Ligature", "D2CodingLigature", "Cascadia Mono",
     Consolas, monospace;
+
+  /* 메이트 캐릭터의 숨쉬기 (MateSprite.vue). 작업표시줄 위에 세워 두므로 위아래로
+     떠오르지 않고, 발을 붙인 채 키만 살짝 늘었다 줄어든다 */
+  --animate-mate-breathe: mate-breathe 3.6s ease-in-out infinite;
+  @keyframes mate-breathe {
+    0%,
+    100% {
+      transform: scaleY(1);
+    }
+    50% {
+      transform: scaleY(1.015);
+    }
+  }
+
+  /* 쓰다듬는 동안: 발을 붙인 채 살짝 눌렸다 펴지며 좌우로 기운다 (MateSprite.vue).
+     발을 축으로 도는 것이라 키가 큰 캐릭터일수록 머리가 크게 흔들린다. 300px 창에서
+     0.5도면 머리 끝이 좌우 2~3px 움직이는 정도로, 키 큰 쪽에 맞춰 작게 잡았다 */
+  --animate-mate-pet: mate-pet 0.6s ease-in-out infinite;
+  @keyframes mate-pet {
+    0%,
+    100% {
+      transform: scale(1.012, 0.985) rotate(-0.5deg);
+    }
+    50% {
+      transform: scale(1.004, 0.995) rotate(0.5deg);
+    }
+  }
+
+  /* 클릭(콕 찌르기): 발을 붙인 채 눌렸다가 튀어 오르며 제자리로 (MateSprite.vue) */
+  --animate-mate-poke: mate-poke 0.45s ease-out;
+  @keyframes mate-poke {
+    0%,
+    100% {
+      transform: scale(1, 1);
+    }
+    20% {
+      transform: scale(1.08, 0.86);
+    }
+    55% {
+      transform: scale(0.96, 1.07);
+    }
+    80% {
+      transform: scale(1.02, 0.98);
+    }
+  }
 }
 
 :root {

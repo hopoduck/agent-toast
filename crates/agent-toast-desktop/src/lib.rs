@@ -3,6 +3,8 @@ pub mod cli;
 mod fonts;
 mod global_sync;
 pub mod http_server;
+mod mate;
+mod mate_characters;
 mod notification;
 pub mod orca;
 pub mod pipe;
@@ -457,6 +459,7 @@ pub fn run_app(initial_request: Option<NotifyRequest>, open_setup: bool) {
             setup::get_agent_presence,
             setup::save_hook_config,
             setup::save_app_settings,
+            setup::set_mate_enabled,
             setup::get_exe_path,
             setup::get_saved_exe_path,
             setup::open_settings_file,
@@ -472,7 +475,20 @@ pub fn run_app(initial_request: Option<NotifyRequest>, open_setup: bool) {
             changelog::get_releases,
             global_sync::get_global_stats,
             setup::get_global_stats_enabled,
-            setup::set_global_stats_enabled
+            setup::set_global_stats_enabled,
+            mate::get_mate_state,
+            mate::set_mate_hit_mask,
+            mate::set_mate_tracks_cursor,
+            mate::get_mate_appearance,
+            mate::set_mate_appearance,
+            mate_characters::list_mate_characters,
+            mate_characters::read_mate_motion,
+            mate_characters::read_mate_sprite,
+            mate_characters::read_mate_vrm,
+            mate_characters::open_mate_characters_dir,
+            mate::get_mate_scale,
+            mate::set_mate_scale,
+            mate::set_mate_layout
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
@@ -577,6 +593,13 @@ pub fn run_app(initial_request: Option<NotifyRequest>, open_setup: bool) {
             // Orca tabs switch without any OS focus change, so returning to a
             // session there is only visible by polling its runtime.
             notification::start_orca_tab_watcher(handle.clone(), state.clone());
+
+            // Desktop mate, when enabled. Off-thread so the build is queued
+            // behind setup instead of running inside it.
+            {
+                let mate_handle = handle.clone();
+                std::thread::spawn(move || mate::sync_window(&mate_handle));
+            }
 
             // Open setup window if requested
             if open_setup {

@@ -21,6 +21,7 @@
     "cancel": "Cancel",
     "tab_general": "General",
     "tab_design": "Design",
+    "tab_mate": "Mate",
     "tab_hooks": "Hooks",
     "tab_remote": "Remote",
     "tab_stats": "Stats",
@@ -102,6 +103,9 @@
   },
   "general": {
     "desc": "Configure notification behavior and display.",
+    "section_display": "Display",
+    "section_position": "Position",
+    "section_behavior": "Behavior",
     "title_display": "Notification Title",
     "title_project": "Project folder",
     "title_window": "Window title",
@@ -125,8 +129,24 @@
     "sound_reset": "Reset to default",
     "sound_file_filter": "Audio Files",
     "sound_copy_error": "Failed to copy sound file: {msg}",
+    "position_follows_mate": "Notifications stack above the mate",
+    "open_mate_settings": "Mate settings",
     "test_notification": "Show Test Notification",
     "language": "Language"
+  },
+  "mate": {
+    "title": "Desktop Mate",
+    "desc": "Shows a character that reacts to notifications.",
+    "toggle_error": "Failed to save the mate setting: {msg}",
+    "section_character": "Character",
+    "open_characters": "Open characters folder",
+    "add_hint": "Drop one in the folder and it shows up here",
+    "character_toast": "Toast",
+    "framing_full": "Full",
+    "framing_upper": "Upper",
+    "section_appearance": "Appearance",
+    "scale": "Size",
+    "scale_desc": "Ctrl+wheel over the character changes it too"
   },
   "hooks": {
     "desc": "The same notification settings apply to every agent you turn on.",
@@ -228,6 +248,7 @@
   },
   "remote": {
     "title": "Remote Notifications",
+    "desc": "Receives notifications over HTTP from agents running on other servers and shows them on this desktop. The server must be able to reach this PC (Tailscale, an SSH tunnel, etc.).",
     "enabled": "Enable HTTP receiver",
     "port": "Port",
     "showHostname": "Show hostname",

@@ -188,7 +188,7 @@ onMounted(async () => {
   <div class="flex flex-1 min-h-0 flex-col gap-5 overflow-y-auto">
     <!-- Header with Logo -->
     <div class="anim-item shrink-0 flex items-center gap-4" style="animation-delay:0ms">
-      <img :src="logoPng" width="56" height="56" alt="Agent Toast" class="rounded-xl shadow-sm" />
+      <img :src="logoPng" width="56" height="56" alt="Agent Toast" class="drop-shadow-sm" />
       <div class="flex flex-col gap-1">
         <h2 class="text-2xl font-bold text-foreground m-0">Agent Toast</h2>
         <div class="flex items-center gap-2">

@@ -131,6 +131,40 @@ pub struct HookConfig {
     /// 알림 토스트 코드 폰트 패밀리명. "" = 기본(번들 D2Coding)
     #[serde(default)]
     pub toast_font_mono: String,
+    /// 데스크톱 메이트(알림에 반응하는 상주 캐릭터 창) 표시 여부 (기본 false — 옵트인)
+    #[serde(default)]
+    pub mate_enabled: bool,
+}
+
+fn default_mate_model_framing() -> String {
+    "full".into()
+}
+
+/// 모르는 값은 전신으로 돌린다.
+fn mate_model_framing_or_default(value: Option<&str>) -> String {
+    match value {
+        Some("upper") => "upper".into(),
+        _ => default_mate_model_framing(),
+    }
+}
+
+/// 내장 2D 메이트 캐릭터 목록. 첫 항목이 기본값.
+const MATE_CHARACTERS: [&str; 1] = ["toast"];
+
+fn default_mate_character() -> String {
+    MATE_CHARACTERS[0].into()
+}
+
+/// 내장 캐릭터나 사용자 캐릭터(`user:<이름>`)면 그대로, 모르는 값은 기본 캐릭터로
+/// 돌린다. 사용자 캐릭터 파일이 지금 있는지는 보지 않는다. 잠깐 치웠다 되돌려 놓아도
+/// 선택이 남도록, 없을 때의 대체는 그리는 쪽이 맡는다.
+fn mate_character_or_default(value: Option<&str>) -> String {
+    match value {
+        Some(v) if MATE_CHARACTERS.contains(&v) || crate::mate_characters::is_user_id(v) => {
+            v.to_string()
+        }
+        _ => default_mate_character(),
+    }
 }
 
 fn default_title_display_mode() -> String {
@@ -416,6 +450,7 @@ impl Default for HookConfig {
             toast_density: default_toast_density(),
             toast_font_sans: String::new(),
             toast_font_mono: String::new(),
+            mate_enabled: false,
         }
     }
 }
@@ -775,6 +810,9 @@ fn parse_hook_config_from_json(content: &str) -> HookConfig {
             .as_str()
             .unwrap_or("")
             .to_string(),
+        mate_enabled: root["agent_toast"]["mate_enabled"]
+            .as_bool()
+            .unwrap_or(false),
         // 나머지는 Default에서 가져오기
         ..HookConfig::default()
     };
@@ -1063,6 +1101,9 @@ fn write_agent_toast_settings(root: &mut Value, config: &HookConfig) {
         "dynamic_message_enabled".into(),
         Value::Bool(config.dynamic_message_enabled),
     );
+    // 메이트 켜기는 신호 훅을 더하거나 빼서 훅과 함께 저장한다. 캐릭터, 보기
+    // 방식, 크기는 메이트 탭에서 고르는 즉시 따로 저장한다
+    cn.insert("mate_enabled".into(), Value::Bool(config.mate_enabled));
     cn.insert(
         "version".into(),
         Value::String(env!("CARGO_PKG_VERSION").to_string()),
@@ -1278,6 +1319,11 @@ pub fn save_hook_config(
 
     apply_app_settings(&app, &state, &config)?;
 
+    // 메이트 창을 새 설정에 맞춰 띄우거나 닫는다. 이 커맨드는 웹뷰 콜백 안에서
+    // 돌기 때문에 여기서 바로 창을 만들지 않고 다른 스레드에서 큐에 넣는다.
+    let mate_app = app.clone();
+    std::thread::spawn(move || crate::mate::sync_window(&mate_app));
+
     Ok(SaveResult {
         codex_hooks_path: (config.codex_enabled && codex_hooks_changed)
             .then(|| codex_hooks_path().to_string_lossy().to_string()),
@@ -1323,6 +1369,21 @@ fn apply_app_settings(
     // 트레이 메뉴 텍스트를 현재 locale에 맞게 갱신
     crate::update_tray_locale(app);
     Ok(())
+}
+
+/// The mate tab's on/off switch, applied at once instead of on the save
+/// button. Turning the mate on or off adds or drops its signal hooks, so this
+/// re-saves the hooks from the config already on disk with only this value
+/// flipped. Edits still pending in other tabs stay pending.
+#[tauri::command]
+pub fn set_mate_enabled(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, crate::notification::NotificationManagerState>,
+    enabled: bool,
+) -> Result<SaveResult, String> {
+    let mut config = get_hook_config();
+    config.mate_enabled = enabled;
+    save_hook_config(app, state, config)
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1390,7 +1451,47 @@ fn build_hook_entries(config: &HookConfig, exe: &str, agent: Agent) -> Vec<HookE
     // When dynamic mode is on, every notification command derives its body from
     // the hook's stdin JSON (the infrastructure `--daemon` entry stays untouched).
     apply_dynamic_flag(&mut entries, config.dynamic_message_enabled);
+
+    // Mate signals: tell the character when a turn starts and ends. They are
+    // separate from the notification rows above on purpose. Those rows are the
+    // user's choice of toasts, most of them share one `--event` value, and a
+    // toast is skipped while its window is focused, so none of that can say
+    // reliably whether the agent is working. Added after the dynamic pass:
+    // these carry no message.
+    if config.mate_enabled {
+        for (event_key, signal, agents) in MATE_SIGNAL_HOOKS {
+            if agents.contains(&agent) {
+                entries.push(HookEntry {
+                    event_key,
+                    matcher: None,
+                    command: format!("{exe}{source} --event {signal}"),
+                });
+            }
+        }
+    }
     entries
+}
+
+/// `--event` values that only drive the desktop mate and never show a toast.
+pub const MATE_EVENT_WORKING: &str = "mate_working";
+pub const MATE_EVENT_IDLE: &str = "mate_idle";
+
+/// (hook event, signal, agents that have that hook event).
+const MATE_SIGNAL_HOOKS: &[(&str, &str, &[Agent])] = &[
+    (
+        "UserPromptSubmit",
+        MATE_EVENT_WORKING,
+        &[Agent::Claude, Agent::Codex],
+    ),
+    ("Stop", MATE_EVENT_IDLE, &[Agent::Claude, Agent::Codex]),
+    // Codex reports a cancelled turn; Claude has no such hook, so an
+    // interrupted Claude turn ends by timeout instead (`mate::WORKING_TIMEOUT`).
+    ("Interrupt", MATE_EVENT_IDLE, &[Agent::Codex]),
+];
+
+/// Whether a hook command is a mate signal rather than a notification row.
+fn is_mate_signal_cmd(command: &str) -> bool {
+    command.contains("--event mate_")
 }
 
 #[tauri::command]
@@ -1614,6 +1715,149 @@ pub fn write_theme(theme: &str) -> Result<(), String> {
     std::fs::write(&path, updated).map_err(|e| e.to_string())
 }
 
+/// 설정 파일에서 mate_enabled 값만 빠르게 읽기
+pub fn read_mate_enabled() -> bool {
+    let Ok(content) = std::fs::read_to_string(settings_path()) else {
+        return false;
+    };
+    serde_json::from_str::<Value>(&content)
+        .ok()
+        .and_then(|root| root["agent_toast"]["mate_enabled"].as_bool())
+        .unwrap_or(false)
+}
+
+fn read_mate_model_framing_from_json(content: &str) -> String {
+    let root = serde_json::from_str::<Value>(content).ok();
+    mate_model_framing_or_default(
+        root.as_ref()
+            .and_then(|r| r["agent_toast"]["mate_model_framing"].as_str()),
+    )
+}
+
+/// 3D 메이트 보기 방식. 메이트 탭에서 바로 저장되므로 `HookConfig` 에 없다
+pub fn read_mate_model_framing() -> String {
+    read_mate_model_framing_from_json(&std::fs::read_to_string(settings_path()).unwrap_or_default())
+}
+
+/// settings.json 의 mate_model_framing 만 갱신(다른 키/훅 보존).
+pub fn write_mate_model_framing(framing: &str) -> Result<(), String> {
+    write_agent_toast_value(
+        "mate_model_framing",
+        Value::String(mate_model_framing_or_default(Some(framing))),
+    )
+}
+
+fn read_mate_character_from_json(content: &str) -> String {
+    let root = serde_json::from_str::<Value>(content).ok();
+    mate_character_or_default(
+        root.as_ref()
+            .and_then(|r| r["agent_toast"]["mate_character"].as_str()),
+    )
+}
+
+/// 고른 메이트 캐릭터(내장 이름 또는 `user:<이름>`). 메이트 탭에서 바로 저장되므로
+/// `HookConfig` 에 없다
+pub fn read_mate_character() -> String {
+    read_mate_character_from_json(&std::fs::read_to_string(settings_path()).unwrap_or_default())
+}
+
+/// settings.json 의 mate_character 만 갱신(다른 키/훅 보존).
+pub fn write_mate_character(character: &str) -> Result<(), String> {
+    write_agent_toast_value(
+        "mate_character",
+        Value::String(mate_character_or_default(Some(character))),
+    )
+}
+
+/// settings.json 의 agent_toast 블록에서 키 하나만 갱신해 저장(다른 키/훅 보존).
+fn write_agent_toast_value(key: &str, value: Value) -> Result<(), String> {
+    let path = settings_path();
+    let content = std::fs::read_to_string(&path).unwrap_or_default();
+    let updated = set_agent_toast_value_in_json(&content, key, value);
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    std::fs::write(&path, updated).map_err(|e| e.to_string())
+}
+
+/// settings.json 문자열에서 agent_toast.mate_position(물리 픽셀 `[x, y]`) 추출.
+fn read_mate_position_from_json(content: &str) -> Option<(i32, i32)> {
+    let root = serde_json::from_str::<Value>(content).ok()?;
+    let pos = root["agent_toast"]["mate_position"].as_array()?;
+    let coord = |i: usize| pos.get(i)?.as_i64().and_then(|n| i32::try_from(n).ok());
+    Some((coord(0)?, coord(1)?))
+}
+
+/// settings.json 문자열에 agent_toast.mate_position 을 설정(나머지 키 보존).
+fn set_mate_position_in_json(content: &str, (x, y): (i32, i32)) -> String {
+    set_agent_toast_value_in_json(content, "mate_position", serde_json::json!([x, y]))
+}
+
+/// settings.json 문자열의 agent_toast 블록에 키 하나만 설정(나머지 키 보존).
+fn set_agent_toast_value_in_json(content: &str, key: &str, value: Value) -> String {
+    let mut root: Value =
+        serde_json::from_str(content).unwrap_or_else(|_| Value::Object(Default::default()));
+    if !root.is_object() {
+        root = Value::Object(Default::default());
+    }
+    let obj = root.as_object_mut().unwrap();
+    let at = obj
+        .entry("agent_toast")
+        .or_insert_with(|| Value::Object(Default::default()));
+    if !at.is_object() {
+        *at = Value::Object(Default::default());
+    }
+    at.as_object_mut().unwrap().insert(key.into(), value);
+    serde_json::to_string_pretty(&root).unwrap_or_else(|_| content.to_string())
+}
+
+/// 메이트 크기 배율 범위. 1.0 = 기본 크기
+pub const MATE_SCALE_MIN: f64 = 0.5;
+pub const MATE_SCALE_MAX: f64 = 2.0;
+
+/// 배율을 범위 안으로 넣고 5% 단위로 맞춘다. 이상한 값은 기본 크기
+pub fn sane_mate_scale(value: f64) -> f64 {
+    if !value.is_finite() {
+        return 1.0;
+    }
+    ((value * 20.0).round() / 20.0).clamp(MATE_SCALE_MIN, MATE_SCALE_MAX)
+}
+
+fn read_mate_scale_from_json(content: &str) -> f64 {
+    serde_json::from_str::<Value>(content)
+        .ok()
+        .and_then(|root| root["agent_toast"]["mate_scale"].as_f64())
+        .map_or(1.0, sane_mate_scale)
+}
+
+/// 메이트 크기 배율. 설정 저장 버튼과 따로 바로 저장되므로 `HookConfig` 에 없다
+pub fn read_mate_scale() -> f64 {
+    std::fs::read_to_string(settings_path())
+        .map_or(1.0, |content| read_mate_scale_from_json(&content))
+}
+
+/// settings.json 의 mate_scale 만 갱신(다른 키/훅 보존).
+pub fn write_mate_scale(scale: f64) -> Result<(), String> {
+    write_agent_toast_value("mate_scale", Value::from(sane_mate_scale(scale)))
+}
+
+/// 사용자가 옮겨 둔 메이트 창 위치. 한 번도 옮기지 않았으면 `None`.
+pub fn read_mate_position() -> Option<(i32, i32)> {
+    let content = std::fs::read_to_string(settings_path()).ok()?;
+    read_mate_position_from_json(&content)
+}
+
+/// settings.json 의 mate_position 만 갱신(다른 키/훅 보존).
+pub fn write_mate_position(pos: (i32, i32)) -> Result<(), String> {
+    let path = settings_path();
+    let content = std::fs::read_to_string(&path).unwrap_or_default();
+    let updated = set_mate_position_in_json(&content, pos);
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    std::fs::write(&path, updated).map_err(|e| e.to_string())
+}
+
 /// settings.json 문자열에서 agent_toast.global_stats_enabled 추출 — 기본 true (옵트아웃).
 fn read_global_stats_from_json(content: &str) -> bool {
     serde_json::from_str::<Value>(content)
@@ -1788,14 +2032,19 @@ fn strip_legacy_codex_notify(content: &str) -> Option<String> {
     Some(doc.to_string())
 }
 
-/// Extract the command string from a hook entry if it belongs to agent-toast.
-/// Delegates detection to `is_agent_toast_cmd` (core) so hyphen/underscore/space
-/// variants and "Agent Toast" productName are all matched consistently.
+/// Extract the command string from a hook entry if it is an agent-toast
+/// notification row. Delegates detection to `is_agent_toast_cmd` (core) so
+/// hyphen/underscore/space variants and "Agent Toast" productName are all
+/// matched consistently.
+///
+/// Mate signals are agent-toast commands too, but they are not rows: reading
+/// one back as a row would switch on, say, the UserPromptSubmit toast just
+/// because the mate is enabled.
 fn extract_agent_toast_cmd(entry: &Value) -> Option<&str> {
     let hooks_arr = entry.get("hooks")?.as_array()?;
     for hook in hooks_arr {
         let cmd = hook.get("command")?.as_str()?;
-        if is_agent_toast_cmd(cmd) {
+        if is_agent_toast_cmd(cmd) && !is_mate_signal_cmd(cmd) {
             return Some(cmd);
         }
     }
@@ -1971,6 +2220,167 @@ mod tests {
         prune_sounds_dir(&base.join("nope"), None);
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    // ── mate signal hook tests ──
+
+    fn mate_signal_cmds(config: &HookConfig, agent: Agent) -> Vec<(&'static str, String)> {
+        build_hook_entries(config, "agent-toast.exe", agent)
+            .into_iter()
+            .filter(|e| is_mate_signal_cmd(&e.command))
+            .map(|e| (e.event_key, e.command))
+            .collect()
+    }
+
+    #[test]
+    fn mate_signals_are_registered_only_while_the_mate_is_on() {
+        let off = HookConfig::default();
+        assert!(mate_signal_cmds(&off, Agent::Claude).is_empty());
+
+        let on = HookConfig {
+            mate_enabled: true,
+            ..Default::default()
+        };
+        let claude = mate_signal_cmds(&on, Agent::Claude);
+        assert_eq!(
+            claude,
+            vec![
+                (
+                    "UserPromptSubmit",
+                    "agent-toast.exe --event mate_working".to_string()
+                ),
+                ("Stop", "agent-toast.exe --event mate_idle".to_string()),
+            ]
+        );
+        // Codex also reports a cancelled turn, and names its source.
+        let codex = mate_signal_cmds(&on, Agent::Codex);
+        assert_eq!(
+            codex.iter().map(|(k, _)| *k).collect::<Vec<_>>(),
+            vec!["UserPromptSubmit", "Stop", "Interrupt"]
+        );
+        assert!(codex.iter().all(|(_, c)| c.contains("--source codex")));
+        // Never a message or the dynamic flag: there is nothing to display.
+        assert!(codex
+            .iter()
+            .chain(&claude)
+            .all(|(_, c)| !c.contains("--message") && !c.contains("--dynamic")));
+    }
+
+    #[test]
+    fn mate_signals_do_not_read_back_as_notification_rows() {
+        // Mate on, every toast row off: saving and re-reading must not turn the
+        // UserPromptSubmit or Stop toast on.
+        let json = r#"{"hooks":{
+            "UserPromptSubmit":[{"hooks":[{"type":"command","command":"agent-toast.exe --event mate_working"}]}],
+            "Stop":[{"hooks":[{"type":"command","command":"agent-toast.exe --event mate_idle"}]}]
+        }}"#;
+        let config = parse_hook_config_from_json(json);
+        assert!(!config.user_prompt_submit_enabled);
+        assert!(!config.stop_enabled);
+    }
+
+    // ── mate_model_framing tests ──
+
+    #[test]
+    fn mate_model_framing_defaults_to_full_and_drops_unknown_values() {
+        assert_eq!(read_mate_model_framing_from_json("{}"), "full");
+        let upper = r#"{"agent_toast":{"mate_model_framing":"upper"}}"#;
+        assert_eq!(read_mate_model_framing_from_json(upper), "upper");
+        let unknown = r#"{"agent_toast":{"mate_model_framing":"head"}}"#;
+        assert_eq!(read_mate_model_framing_from_json(unknown), "full");
+    }
+
+    // ── mate_character tests ──
+
+    #[test]
+    fn mate_character_defaults_to_toast() {
+        assert_eq!(read_mate_character_from_json("{}"), "toast");
+        assert_eq!(mate_character_or_default(None), "toast");
+    }
+
+    #[test]
+    fn mate_character_keeps_a_known_value_and_drops_an_unknown_one() {
+        let known = r#"{"agent_toast":{"mate_character":"toast"}}"#;
+        assert_eq!(read_mate_character_from_json(known), "toast");
+        // 내장에서 빠진 캐릭터를 골라 뒀던 설정도 기본값으로 돌아간다
+        let removed = r#"{"agent_toast":{"mate_character":"collector"}}"#;
+        assert_eq!(read_mate_character_from_json(removed), "toast");
+        let unknown = r#"{"agent_toast":{"mate_character":"dragon"}}"#;
+        assert_eq!(read_mate_character_from_json(unknown), "toast");
+    }
+
+    #[test]
+    fn mate_character_keeps_a_user_character_but_not_a_path() {
+        let user = r#"{"agent_toast":{"mate_character":"user:내캐릭터"}}"#;
+        assert_eq!(read_mate_character_from_json(user), "user:내캐릭터");
+        let escape = r#"{"agent_toast":{"mate_character":"user:../secret"}}"#;
+        assert_eq!(read_mate_character_from_json(escape), "toast");
+    }
+
+    #[test]
+    fn saving_the_config_leaves_the_mate_tab_values_alone() {
+        // 캐릭터, 보기 방식, 크기는 메이트 탭이 따로 저장한다. 저장 버튼이 덮어쓰면 안 된다
+        let mut root: Value = serde_json::from_str(
+            r#"{"agent_toast":{"mate_character":"user:A","mate_model_framing":"upper","mate_scale":1.5}}"#,
+        )
+        .unwrap();
+        write_agent_toast_settings(&mut root, &HookConfig::default());
+        assert_eq!(root["agent_toast"]["mate_character"], "user:A");
+        assert_eq!(root["agent_toast"]["mate_model_framing"], "upper");
+        assert_eq!(root["agent_toast"]["mate_scale"], 1.5);
+    }
+
+    // ── mate_position tests ──
+
+    #[test]
+    fn mate_position_roundtrips_and_preserves_other_keys() {
+        let json = r#"{"hooks":{"Stop":[]},"agent_toast":{"locale":"ko"}}"#;
+        let updated = set_mate_position_in_json(json, (-1200, 340));
+        assert_eq!(read_mate_position_from_json(&updated), Some((-1200, 340)));
+        let v: Value = serde_json::from_str(&updated).unwrap();
+        assert_eq!(v["agent_toast"]["locale"], "ko");
+        assert!(v["hooks"]["Stop"].is_array());
+    }
+
+    // ── mate_scale tests ──
+
+    #[test]
+    fn mate_scale_defaults_to_one_and_stays_in_range() {
+        assert_eq!(read_mate_scale_from_json("{}"), 1.0);
+        assert_eq!(
+            read_mate_scale_from_json(r#"{"agent_toast":{"mate_scale":"big"}}"#),
+            1.0
+        );
+        assert_eq!(
+            read_mate_scale_from_json(r#"{"agent_toast":{"mate_scale":9}}"#),
+            MATE_SCALE_MAX
+        );
+        assert_eq!(sane_mate_scale(0.1), MATE_SCALE_MIN);
+        assert_eq!(sane_mate_scale(f64::NAN), 1.0);
+        // Snapped to 5% steps so wheel ticks never drift.
+        assert_eq!(sane_mate_scale(1.1000000001), 1.1);
+        assert_eq!(sane_mate_scale(1.32), 1.3);
+    }
+
+    #[test]
+    fn mate_scale_write_preserves_other_keys() {
+        let json = r#"{"agent_toast":{"mate_position":[1,2]}}"#;
+        let updated = set_agent_toast_value_in_json(json, "mate_scale", Value::from(1.5));
+        assert_eq!(read_mate_scale_from_json(&updated), 1.5);
+        assert_eq!(read_mate_position_from_json(&updated), Some((1, 2)));
+    }
+
+    #[test]
+    fn mate_position_missing_or_malformed_is_none() {
+        assert_eq!(read_mate_position_from_json("{}"), None);
+        assert_eq!(
+            read_mate_position_from_json(r#"{"agent_toast":{"mate_position":[1]}}"#),
+            None
+        );
+        assert_eq!(
+            read_mate_position_from_json(r#"{"agent_toast":{"mate_position":"x"}}"#),
+            None
+        );
     }
 
     // ── global_stats_enabled tests ──

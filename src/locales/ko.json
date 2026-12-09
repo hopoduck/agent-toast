@@ -21,6 +21,7 @@
     "cancel": "취소",
     "tab_general": "프로그램 설정",
     "tab_design": "디자인",
+    "tab_mate": "메이트",
     "tab_hooks": "훅 설정",
     "tab_remote": "원격",
     "tab_stats": "통계",
@@ -102,6 +103,9 @@
   },
   "general": {
     "desc": "알림 동작과 표시 방식을 설정합니다.",
+    "section_display": "표시",
+    "section_position": "위치",
+    "section_behavior": "동작",
     "title_display": "알림 제목 표시",
     "title_project": "실행 폴더명",
     "title_window": "윈도우 제목",
@@ -125,8 +129,24 @@
     "sound_reset": "기본값으로",
     "sound_file_filter": "오디오 파일",
     "sound_copy_error": "사운드 파일 복사 실패: {msg}",
+    "position_follows_mate": "알림이 메이트 위에 쌓입니다",
+    "open_mate_settings": "메이트 설정",
     "test_notification": "테스트 알림 띄우기",
     "language": "언어 / Language"
+  },
+  "mate": {
+    "title": "데스크톱 메이트",
+    "desc": "알림에 반응하는 캐릭터를 화면에 띄웁니다.",
+    "toggle_error": "메이트 설정 저장 실패: {msg}",
+    "section_character": "캐릭터",
+    "open_characters": "캐릭터 폴더 열기",
+    "add_hint": "폴더에 넣으면 여기 나타나요",
+    "character_toast": "토스트",
+    "framing_full": "전신",
+    "framing_upper": "상반신",
+    "section_appearance": "모양",
+    "scale": "크기",
+    "scale_desc": "캐릭터 위에서 Ctrl+휠로도 바꿀 수 있습니다"
   },
   "hooks": {
     "desc": "켜 둔 에이전트에 같은 알림 설정을 적용합니다.",
@@ -228,6 +248,7 @@
   },
   "remote": {
     "title": "원격 알림",
+    "desc": "다른 서버에서 돌아가는 에이전트의 알림을 HTTP로 받아 이 데스크톱에 띄웁니다. 서버에서 이 PC로 접속할 수 있어야 합니다(Tailscale, SSH 터널 등).",
     "enabled": "HTTP 수신 활성화",
     "port": "포트",
     "showHostname": "호스트명 표시",

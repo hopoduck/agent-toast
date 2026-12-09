@@ -1,0 +1,99 @@
+Agent Toast 메이트 캐릭터 폴더 / Desktop mate characters folder
+==================================================================
+
+[한국어]
+
+이 폴더에 캐릭터를 넣으면 Agent Toast 설정의 "데스크톱 메이트" 탭에 나타납니다.
+폴더 이름(또는 모델 파일 이름)이 캐릭터 이름이 됩니다.
+
+1. 2D 캐릭터: 그림이 든 폴더
+
+   내캐릭터\
+     idle.webp       평소 모습 (필수)
+     working.webp    작업 중
+     done.webp       작업 완료
+     ask.webp        입력을 기다릴 때
+     error.webp      오류
+     pet.webp        머리를 쓰다듬을 때
+     poke.webp       클릭했을 때
+
+   - idle 그림이 없는 폴더는 캐릭터로 잡히지 않습니다.
+   - 그림이 없는 상태는 idle 그림을 대신 씁니다. poke 가 없으면 눌리는 효과만 보입니다.
+   - 형식은 webp, png, gif 입니다. 움직이는 webp 와 gif 는 그대로 재생됩니다.
+   - 한 상태에 여러 형식이 있으면 webp, png, gif 순으로 하나를 고릅니다.
+
+2. 3D 캐릭터: VRM 모델
+
+   모델 파일 하나만 넣어도 됩니다.
+
+   내모델.vrm
+
+   상태별 모션을 쓰려면 폴더에 모델과 모션 파일을 같이 넣습니다.
+
+   내모델\
+     내모델.vrm      모델 (VRM 0.x, 1.0)
+     idle.vrma       평소 모습
+     working.vrma    작업 중
+     done.vrma       작업 완료
+     ask.vrma        입력을 기다릴 때
+     error.vrma      오류
+     pet.vrma        머리를 쓰다듬을 때
+
+   - 모션 파일은 전부 선택입니다. 모션이 없는 상태에서는 idle 모션으로 서 있고
+     표정만 바뀝니다. idle 모션도 없으면 앱에 든 기본 자세로 서 있습니다.
+   - 모션 파일은 VRM Animation(.vrma) 형식이고, 이름은 위 여섯 가지만 읽습니다.
+   - 폴더에 .vrm 이 여러 개 있으면 이름순으로 첫 번째를 씁니다.
+   - 한 폴더에 .vrm 과 idle 그림이 같이 있으면 3D 캐릭터로 봅니다.
+
+이 파일은 폴더를 열 때마다 앱이 새로 씁니다. 여기에 적은 내용은 남지 않습니다.
+
+
+[English]
+
+Characters placed in this folder show up on the "Desktop Mate" tab of the
+Agent Toast settings. The folder name (or the model file name) becomes the
+character's name.
+
+1. 2D character: a folder of images
+
+   MyCharacter\
+     idle.webp       resting (required)
+     working.webp    an agent is working
+     done.webp       task complete
+     ask.webp        waiting for your input
+     error.webp      error
+     pet.webp        while you pet its head
+     poke.webp       when clicked
+
+   - A folder without an idle image is not listed as a character.
+   - A state without an image uses the idle image. Without poke, only the
+     squash effect plays.
+   - Formats: webp, png, gif. Animated webp and gif play as they are.
+   - When a state has several formats, one is picked in the order webp, png, gif.
+
+2. 3D character: a VRM model
+
+   A single model file is enough.
+
+   MyModel.vrm
+
+   To use your own motions, put the model and the motion files in a folder.
+
+   MyModel\
+     MyModel.vrm     model (VRM 0.x, 1.0)
+     idle.vrma       resting
+     working.vrma    an agent is working
+     done.vrma       task complete
+     ask.vrma        waiting for your input
+     error.vrma      error
+     pet.vrma        while you pet its head
+
+   - Every motion file is optional. A state without one keeps playing the idle
+     motion and only the expression changes. Without an idle motion, the model
+     stands in the app's built-in resting pose.
+   - Motion files are VRM Animation (.vrma), and only the six names above are read.
+   - When a folder holds several .vrm files, the first by name is used.
+   - A folder holding both a .vrm and an idle image is a 3D character.
+
+The app rewrites this file every time the folder is opened. Anything you write
+here is lost.

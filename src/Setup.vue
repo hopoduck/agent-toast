@@ -29,6 +29,7 @@ import AboutSettings from "./components/AboutSettings.vue";
 import DesignSettings from "./components/DesignSettings.vue";
 import GeneralSettings from "./components/GeneralSettings.vue";
 import HookSettings from "./components/HookSettings.vue";
+import MateSettings from "./components/MateSettings.vue";
 import RemoteSettings from "./components/RemoteSettings.vue";
 import SlidingTabs from "./components/SlidingTabs.vue";
 import StatsSettings from "./components/StatsSettings.vue";
@@ -37,7 +38,7 @@ import type { HookConfig, SaveResult, SettingsFiles } from "./types";
 const { t, locale } = useI18n();
 // 처음 거치는 설정(프로그램·훅)을 앞에, 모습을 꾸미는 탭을 그다음, 일부만 쓰는
 // 원격을 설정 끝에, 보기만 하는 탭을 마지막에 둔다
-const TABS = ["general", "hooks", "design", "remote", "stats", "about"] as const;
+const TABS = ["general", "hooks", "design", "mate", "remote", "stats", "about"] as const;
 const activeTab = ref<string>("general");
 
 const isDark = ref(document.documentElement.classList.contains("dark"));
@@ -143,6 +144,7 @@ const config = ref<HookConfig>({
   toast_density: "comfortable",
   toast_font_sans: "",
   toast_font_mono: "",
+  mate_enabled: false,
 });
 
 watch(
@@ -216,9 +218,10 @@ onMounted(async () => {
   getCurrentWindow().onCloseRequested(() => flushAppSettings());
 });
 
-// 프로그램 설정·디자인·원격 탭은 바뀌는 즉시 저장한다. 훅 명령에 들어가는 값은
-// 모두 훅 설정 탭에 있어서, 거기만 저장 버튼을 누를 때까지 기다린다.
-const INSTANT_TABS = ["general", "design", "remote"];
+// 프로그램 설정·디자인·원격 탭은 바뀌는 즉시 저장한다. 메이트 탭은 항목마다 자기
+// 명령으로 바로 적용한다. 훅 명령에 들어가는 값은 모두 훅 설정 탭에 있어서, 거기만
+// 저장 버튼을 누를 때까지 기다린다.
+const INSTANT_TABS = ["general", "design", "mate", "remote"];
 const APP_KEYS = [
   "title_display_mode",
   "auto_close_on_focus",
@@ -292,6 +295,13 @@ async function onSave() {
   } finally {
     isSaving.value = false;
   }
+}
+
+/** 메이트 탭의 켜기 스위치가 훅을 바로 저장했다 */
+function onMateHooksSaved(result: SaveResult) {
+  if (result.codex_hooks_path) codexRestartNeeded.value = true;
+  configSaved.value = true;
+  exePathMismatch.value = false;
 }
 
 const settingsFiles = ref<SettingsFiles>({ claude: false, codex: false });
@@ -379,6 +389,7 @@ function onReset() {
     toast_density: "comfortable",
     toast_font_sans: "",
     toast_font_mono: "",
+    mate_enabled: false,
   };
 }
 
@@ -498,6 +509,13 @@ async function onClose() {
             v-if="activeTab === 'general'"
             v-model="config"
             @test-notification="onTestNotification"
+            @open-mate="activeTab = 'mate'"
+          />
+          <MateSettings
+            v-if="activeTab === 'mate'"
+            v-model="config"
+            :config-saved="configSaved"
+            @hooks-saved="onMateHooksSaved"
           />
           <DesignSettings
             v-if="activeTab === 'design'"

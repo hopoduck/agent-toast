@@ -44,7 +44,7 @@ export const FakeTerminal: React.FC<Props> = ({
           "0 0 60px -10px rgba(255,176,92,0.10)",
           "inset 0 1px 0 0 rgba(255,255,255,0.07)",
         ].join(", "),
-        fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
+        fontFamily: "var(--font-mono)",
         color: "#e4e4e7",
         opacity: dimmed ? 0.35 : 1,
         filter: dimmed ? "blur(2px)" : "none",

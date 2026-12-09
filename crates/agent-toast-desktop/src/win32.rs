@@ -32,10 +32,10 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_MENU,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, EnumWindows, GetAncestor, GetForegroundWindow, GetMessageW, GetWindowTextW,
-    GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, SetForegroundWindow, ShowWindow,
-    SystemParametersInfoW, EVENT_SYSTEM_FOREGROUND, GA_ROOT, MSG, SPI_GETWORKAREA, SW_RESTORE,
-    WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
+    DispatchMessageW, EnumWindows, GetAncestor, GetCursorPos, GetForegroundWindow, GetMessageW,
+    GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible,
+    SetForegroundWindow, ShowWindow, SystemParametersInfoW, EVENT_SYSTEM_FOREGROUND, GA_ROOT, MSG,
+    SPI_GETWORKAREA, SW_RESTORE, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
 };
 
 /// Walk up the process tree from `start_pid`, collecting all ancestor PIDs.
@@ -634,6 +634,225 @@ pub fn get_work_area() -> (f64, f64, f64, f64) {
     } else {
         (0.0, 0.0, 1920.0, 1080.0)
     }
+}
+
+/// Cursor position in physical screen pixels.
+#[cfg(windows)]
+pub fn cursor_pos() -> Option<(i32, i32)> {
+    let mut pt = windows::Win32::Foundation::POINT::default();
+    unsafe { GetCursorPos(&mut pt) }.ok()?;
+    Some((pt.x, pt.y))
+}
+
+/// Window bounds in physical screen pixels: (x, y, width, height).
+/// `None` once the window is gone. Unlike Tauri's position getters this never
+/// round-trips through the main thread, so a worker can call it in a loop.
+#[cfg(windows)]
+pub fn window_rect(hwnd: isize) -> Option<(i32, i32, i32, i32)> {
+    let mut rect = RECT::default();
+    unsafe { GetWindowRect(HWND(hwnd as *mut _), &mut rect) }.ok()?;
+    Some((
+        rect.left,
+        rect.top,
+        rect.right - rect.left,
+        rect.bottom - rect.top,
+    ))
+}
+
+/// Display scale of the monitor a window is on (1.0 = 96 DPI).
+#[cfg(windows)]
+pub fn window_scale(hwnd: isize) -> f64 {
+    let dpi = unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(HWND(hwnd as *mut _)) };
+    if dpi == 0 {
+        1.0
+    } else {
+        dpi as f64 / 96.0
+    }
+}
+
+/// Work area of the monitor a window is on, physical pixels: (x, y, width, height).
+#[cfg(windows)]
+pub fn window_work_area(hwnd: isize) -> Option<(f64, f64, f64, f64)> {
+    use windows::Win32::Graphics::Gdi::{MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
+    let monitor = unsafe { MonitorFromWindow(HWND(hwnd as *mut _), MONITOR_DEFAULTTONEAREST) };
+    let mut info = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    if !unsafe { GetMonitorInfoW(monitor, &mut info) }.as_bool() {
+        return None;
+    }
+    let rc = info.rcWork;
+    Some((
+        rc.left as f64,
+        rc.top as f64,
+        (rc.right - rc.left) as f64,
+        (rc.bottom - rc.top) as f64,
+    ))
+}
+
+/// Another process's window that sits above `hwnd` in the z-order and overlaps it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CoveringWindow {
+    pub exe: String,
+    pub class: String,
+    pub title: String,
+    pub rect: (i32, i32, i32, i32),
+    pub topmost: bool,
+}
+
+/// Visible windows of other processes above `hwnd` that overlap it, nearest
+/// first. The taskbar is left out: the mate rests right above it and the
+/// shell keeps the taskbar on top on its own.
+#[cfg(windows)]
+pub fn windows_covering(hwnd: isize) -> Vec<CoveringWindow> {
+    use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetClassNameW, GetWindow, GetWindowLongW, GWL_EXSTYLE, GW_HWNDPREV, WS_EX_TOPMOST,
+    };
+    let Some(me) = window_rect(hwnd) else {
+        return Vec::new();
+    };
+    let overlaps = |r: (i32, i32, i32, i32)| {
+        r.0 < me.0 + me.2 && me.0 < r.0 + r.2 && r.1 < me.1 + me.3 && me.1 < r.1 + r.3
+    };
+    let own = std::process::id();
+    let mut found = Vec::new();
+    let mut current = HWND(hwnd as *mut _);
+    unsafe {
+        while let Ok(prev) = GetWindow(current, GW_HWNDPREV) {
+            if prev.0.is_null() {
+                break;
+            }
+            current = prev;
+            if !IsWindowVisible(prev).as_bool() || IsIconic(prev).as_bool() {
+                continue;
+            }
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(prev, Some(&mut pid));
+            if pid == own {
+                continue;
+            }
+            let mut cloaked = 0u32;
+            let _ = DwmGetWindowAttribute(
+                prev,
+                DWMWA_CLOAKED,
+                &mut cloaked as *mut _ as *mut _,
+                std::mem::size_of::<u32>() as u32,
+            );
+            if cloaked != 0 {
+                continue;
+            }
+            let Some(rect) = window_rect(prev.0 as isize).filter(|r| overlaps(*r)) else {
+                continue;
+            };
+            let mut class = [0u16; 128];
+            let len = GetClassNameW(prev, &mut class) as usize;
+            let class = String::from_utf16_lossy(&class[..len]);
+            if matches!(class.as_str(), "Shell_TrayWnd" | "Shell_SecondaryTrayWnd") {
+                continue;
+            }
+            let mut title = [0u16; 128];
+            let len = GetWindowTextW(prev, &mut title) as usize;
+            found.push(CoveringWindow {
+                exe: process_exe_name(pid).unwrap_or_else(|| format!("pid {pid}")),
+                class,
+                title: String::from_utf16_lossy(&title[..len]),
+                rect,
+                topmost: GetWindowLongW(prev, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0,
+            });
+        }
+    }
+    found
+}
+
+/// File name of a process's executable, e.g. `Orca.exe`.
+#[cfg(windows)]
+fn process_exe_name(pid: u32) -> Option<String> {
+    use windows::core::PWSTR;
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{
+        OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
+        PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut buf = [0u16; 260];
+        let mut len = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(
+            handle,
+            PROCESS_NAME_WIN32,
+            PWSTR(buf.as_mut_ptr()),
+            &mut len,
+        );
+        let _ = CloseHandle(handle);
+        ok.ok()?;
+        let path = String::from_utf16_lossy(&buf[..len as usize]);
+        path.rsplit('\\').next().map(str::to_string)
+    }
+}
+
+#[cfg(not(windows))]
+pub fn windows_covering(_hwnd: isize) -> Vec<CoveringWindow> {
+    Vec::new()
+}
+
+/// Whether the primary mouse button is held right now.
+#[cfg(windows)]
+pub fn left_button_down() -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
+    // The high bit is set while the key is down.
+    unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) < 0 }
+}
+
+#[cfg(not(windows))]
+pub fn left_button_down() -> bool {
+    false
+}
+
+/// Clear tao's "OS drag in progress" flag on `hwnd`.
+///
+/// tao's `drag_window` sets that flag before posting `WM_NCLBUTTONDOWN` and
+/// clears it only on `WM_EXITSIZEMOVE`. When the move loop never opens (the
+/// button was already up by the time the main thread got to the message),
+/// the flag stays set and every later `startDragging` is silently dropped.
+/// Posting `WM_EXITSIZEMOVE` is what tao waits for; when no drag is stuck its
+/// handler does nothing.
+#[cfg(windows)]
+pub fn end_os_drag(hwnd: isize) {
+    use windows::Win32::Foundation::WPARAM;
+    use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_EXITSIZEMOVE};
+    let _ = unsafe {
+        PostMessageW(
+            Some(HWND(hwnd as *mut _)),
+            WM_EXITSIZEMOVE,
+            WPARAM(0),
+            LPARAM(0),
+        )
+    };
+}
+
+#[cfg(not(windows))]
+pub fn end_os_drag(_hwnd: isize) {}
+
+#[cfg(not(windows))]
+pub fn window_scale(_hwnd: isize) -> f64 {
+    1.0
+}
+
+#[cfg(not(windows))]
+pub fn window_work_area(_hwnd: isize) -> Option<(f64, f64, f64, f64)> {
+    None
+}
+
+#[cfg(not(windows))]
+pub fn cursor_pos() -> Option<(i32, i32)> {
+    None
+}
+
+#[cfg(not(windows))]
+pub fn window_rect(_hwnd: isize) -> Option<(i32, i32, i32, i32)> {
+    None
 }
 
 /// Monitor information for multi-monitor support

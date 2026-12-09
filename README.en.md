@@ -9,7 +9,7 @@
 <h1 align="center">Agent Toast</h1>
 
 <p align="center">
-  <strong>No more babysitting the terminal</strong><br>
+  <strong>No more babysitting the terminal.</strong><br>
   Agent Toast pings you the instant your agent needs you, then clicks you right back
 </p>
 
@@ -29,12 +29,13 @@
 - **One click** activates the exact terminal window that raised the notification
 - **Auto-dismiss** when you return to the terminal, and no toast at all if you're already looking at it
 - Shows the **agent's last message** in the notification body (tool description on permission requests)
-- **15 hook events** including task completion, permission requests, input waiting, and session start/end
+- **18 hook events** including task completion, permission requests, input waiting, and session start/end (15 for Claude Code, plus Codex-only ones)
 - Receives Claude Code hook notifications from **remote Linux servers** as desktop toasts
 - Pick any corner of any monitor in a **multi-monitor** setup, with DPI scaling
-- **System alert sound** so you never miss an event (toggleable in settings)
+- **Notification sound** so you never miss an event (system default or your own sound file, toggleable in settings)
 - Follows the system **light/dark theme**, and hovering pauses auto-dismiss
 - Tune bar, border, background, effects, density (comfortable/compact), and sans/mono system fonts with a **live preview** (D2Coding bundled)
+- A **desktop mate** that reacts to notifications: toasts stack above it and move with it, it can sit on top of other windows, and you can add your own 2D or 3D (VRM) characters
 - **Stats and insights** aggregated from shown, clicked, and auto-dismissed events
 - **Korean/English** UI
 - New version notifications with **one-click auto-update**
@@ -71,11 +72,13 @@ pnpm tauri build
 
 ### 1. Open Settings
 
+Click the system tray icon, or right-click it → Settings
+
+If the app isn't running yet, this starts it with the settings window open:
+
 ```bash
 agent-toast.exe --setup
 ```
-
-Or right-click the system tray icon → Settings
 
 ### 2. Configure Hooks
 
@@ -105,7 +108,7 @@ Receive Claude Code hook notifications from a remote Linux server as desktop toa
 
 ### 1. Desktop: Enable HTTP Receiver
 
-Settings window → **Remote Notifications** → toggle **Enable HTTP receiver** ON. The default port is `38787` (changeable in settings); the bind address is always `0.0.0.0`.
+Settings window → **Remote** tab → toggle **Enable HTTP receiver** ON. The default port is `38787` (changeable in settings); the bind address is always `0.0.0.0`.
 
 Windows Firewall may prompt for permission on first use. If you're using Tailscale or SSH port forwarding, allowing **private networks** only is sufficient.
 

@@ -6,14 +6,12 @@ export const BASE_FPS = 120;
 
 // 씬 길이(120fps 기준). IntroVideo 의 Series 와 Root 의 composition 이 공유.
 export const SCENE_FRAMES = {
-  scene1: 440,
-  scene2: 480,
-  scene3: 360,
-  scene4: 840,
+  demo: 960,
+  montage: 600,
+  ending: 420,
 } as const;
 
-export const TOTAL_FRAMES =
-  SCENE_FRAMES.scene1 + SCENE_FRAMES.scene2 + SCENE_FRAMES.scene3 + SCENE_FRAMES.scene4;
+export const TOTAL_FRAMES = SCENE_FRAMES.demo + SCENE_FRAMES.montage + SCENE_FRAMES.ending;
 
 /** 120fps 기준 프레임 수 → 현재 fps 의 정수 프레임으로 변환 (durationInFrames 등 정수 필요처). */
 export const scaleFrames = (framesAtBase: number, fps: number) =>
@@ -28,7 +26,7 @@ export const TRANSITION_FRAMES = 30;
  * (씬 길이가 모두 4의 배수라 scaleFrames(합) === ΣscaleFrames(각) 이 성립.)
  */
 export const introTotalFrames = (fps: number) =>
-  scaleFrames(TOTAL_FRAMES, fps) - 3 * scaleFrames(TRANSITION_FRAMES, fps);
+  scaleFrames(TOTAL_FRAMES, fps) - 2 * scaleFrames(TRANSITION_FRAMES, fps);
 
 /**
  * 씬 컴포넌트 내부용 변환기. 120fps 기준으로 적은 프레임 값을 현재 fps 로 환산한다.

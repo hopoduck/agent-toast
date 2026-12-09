@@ -2,9 +2,10 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "Capability for all windows",
-  "windows": ["main", "notify-*", "setup"],
+  "windows": ["main", "notify-*", "setup", "mate"],
   "permissions": [
     "core:default",
+    "core:window:allow-start-dragging",
     "opener:default",
     "core:window:allow-set-focus",
     "core:window:allow-close",

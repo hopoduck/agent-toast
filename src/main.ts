@@ -5,6 +5,7 @@ import { createApp } from "vue";
 import App from "./App.vue";
 import "./global.css";
 import i18n from "./i18n";
+import Mate from "./Mate.vue";
 import Setup from "./Setup.vue";
 
 // WebView2 기본 우클릭 메뉴(뒤로, 새로 고침, 인쇄…)는 앱에 어울리지 않는다.
@@ -16,5 +17,5 @@ document.addEventListener("contextmenu", (e) => {
 });
 
 const label = getCurrentWebviewWindow().label;
-const component = label === "setup" ? Setup : App;
+const component = label === "setup" ? Setup : label === "mate" ? Mate : App;
 createApp(component).use(i18n).mount("#app");

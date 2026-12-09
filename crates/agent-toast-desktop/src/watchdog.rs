@@ -86,6 +86,7 @@ pub enum Step {
     NotifyClose,
     NotifyResize,
     SetupBuildWindow,
+    MateBuildWindow,
 }
 
 impl Step {
@@ -103,6 +104,7 @@ impl Step {
             Step::NotifyClose => "notify-close",
             Step::NotifyResize => "notify-resize",
             Step::SetupBuildWindow => "setup-build-window",
+            Step::MateBuildWindow => "mate-build-window",
         }
     }
 
@@ -119,6 +121,7 @@ impl Step {
             9 => Step::NotifyClose,
             10 => Step::NotifyResize,
             11 => Step::SetupBuildWindow,
+            12 => Step::MateBuildWindow,
             _ => Step::Idle,
         }
     }
@@ -263,7 +266,10 @@ enum Recovery {
 /// 생성 실패로 빠져나온다. 반대로 메인 스레드가 단순히 오래 걸리는 중이면 같은
 /// 메시지를 tao 이벤트 루프가 받아서 앱이 통째로 종료된다. 그래서 자리를 본다.
 fn is_inside_webview_build(step: Step) -> bool {
-    matches!(step, Step::NotifyBuildWindow | Step::SetupBuildWindow)
+    matches!(
+        step,
+        Step::NotifyBuildWindow | Step::SetupBuildWindow | Step::MateBuildWindow
+    )
 }
 
 /// 깨우기 시도 횟수를 기억해 재시작으로 올릴 시점을 정한다. 시각을 인자로 받아

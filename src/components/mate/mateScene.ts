@@ -1,0 +1,641 @@
+import { MToonMaterial, type VRM, VRMLoaderPlugin, VRMUtils } from "@pixiv/three-vrm";
+import {
+  createVRMAnimationClip,
+  type VRMAnimation,
+  VRMAnimationLoaderPlugin,
+  VRMLookAtQuaternionProxy,
+} from "@pixiv/three-vrm-animation";
+import * as THREE from "three";
+import { type GLTF, GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import type { MateFraming, MateMood } from "../../types";
+import { type BoneName, idlePose, type Pose } from "./matePoses";
+import { Supersampler } from "./supersample";
+
+/** 30fps 면 캐릭터 한 명에 충분하고 GPU 사용이 절반으로 준다 */
+const FRAME_INTERVAL_MS = 1000 / 30;
+/**
+ * CSS 픽셀 하나를 가로·세로 몇 개로 쪼개 그린 뒤 평균 낼지. 고배율 화면은 캔버스가 이미
+ * 커서 화면 픽셀당 배율을 낮추되, 2 보다는 줄이지 않는다(100% 3, 125~200% 2)
+ */
+const SAMPLES_PER_CSS_PX = 3;
+const supersampleFactor = (dpr: number) => Math.max(2, Math.round(SAMPLES_PER_CSS_PX / dpr));
+const FOV_DEG = 22;
+/** 키 대비 여유. 머리 위로 올린 손과 머리카락이 잘리지 않을 만큼 */
+const FIT_MARGIN = 1.1;
+/** 양팔 폭 대비 여유. 흔들리는 머리카락과 옷자락까지 들어가게 */
+const SIDE_MARGIN = 1.08;
+/** 창이 이보다 좁아지지는 않는다. 2D 캐릭터와 같은 2:3 */
+const MIN_ASPECT = 2 / 3;
+
+/**
+ * 창 모양과 그림의 고정 여백. 모델과 보기 방식만으로 정해지고 모션과는 무관하다.
+ * 쪼그려 앉거나 뛰는 모션에 맞춰 토스트가 오르내리거나 창이 들썩이지 않게,
+ * 움직이는 윤곽 대신 이 값을 쓴다.
+ */
+export interface MateLayout {
+  /** 창 가로/세로. 양팔을 다 벌려도 잘리지 않는 폭 */
+  aspect: number;
+  /** 서 있을 때 머리 위 빈 띠, 창 높이 대비 */
+  topInset: number;
+  /** 발밑 빈 띠, 창 높이 대비. 상반신 보기면 몸이 창 바닥에 닿아 0 */
+  bottomInset: number;
+}
+/** 포즈·표정이 목표값을 따라가는 속도(1/s). 클수록 빨리 바뀐다 */
+const POSE_FOLLOW = 7;
+const EXPRESSION_FOLLOW = 9;
+/** 모션 파일끼리, 또는 모션과 기본 포즈 사이를 넘어가는 시간(초) */
+const MOTION_FADE = 0.35;
+/** 클릭(콕 찌르기) 반응 길이(초)와 몸을 뒤로 젖히는 최대 각도(rad) */
+const POKE_SECONDS = 0.6;
+const POKE_LEAN = 0.14;
+
+/**
+ * 상태별 모션 파일(.vrma) 내용. 파일이 없는 상태는 idle 모션을 쓰고, 그것도 없으면
+ * 코드로 만든 기본 포즈(쉬는 자세)로 선다. 어느 쪽이든 표정은 상태를 따른다
+ */
+export type MateMotions = Partial<Record<MateMood, ArrayBuffer>>;
+const EXPRESSIONS = ["happy", "sad", "surprised"] as const;
+type ExpressionName = (typeof EXPRESSIONS)[number];
+
+const MOOD_EXPRESSION: Record<MateMood, Partial<Record<ExpressionName, number>>> = {
+  idle: {},
+  working: {},
+  done: { happy: 1 },
+  ask: { surprised: 0.45 },
+  error: { sad: 1 },
+  pet: { happy: 1 },
+};
+
+/** 시선·고개가 커서를 따라가는 속도(1/s)와 고개가 돌아가는 최대 각도(rad) */
+const GAZE_FOLLOW = 6;
+const HEAD_TURN_MAX = 0.35;
+
+/**
+ * 메시의 뼈 번호(skinIndex)를 16비트로 넓힌다. `VRMUtils.combineSkeletons` 는 뼈대를
+ * 하나로 합치며 번호를 다시 매기는데, 번호 배열은 원래 것을 복제해서 쓴다. glTF 는
+ * 메시가 쓰는 번호가 255 이하면 8비트로 저장하므로, 뼈가 256개를 넘는 모델은 새 번호가
+ * 넘쳐서 메시가 엉뚱한 뼈에 묶인다(VRChat 출신 모델에서 날개가 팔을 따라 움직이는 식).
+ * T 포즈에서는 멀쩡해서 눈에 안 띄고, 포즈를 잡거나 흔들림이 돌 때만 깨진다.
+ * 여러 메시가 한 배열을 공유하면 넓힌 뒤에도 공유하게 둔다.
+ */
+function widenSkinIndices(root: THREE.Object3D) {
+  type SkinIndex = THREE.BufferAttribute | THREE.InterleavedBufferAttribute;
+  const widened = new Map<SkinIndex, THREE.BufferAttribute>();
+  root.traverse((obj) => {
+    const mesh = obj as THREE.SkinnedMesh;
+    if (!mesh.isSkinnedMesh) return;
+    const attr = mesh.geometry.getAttribute("skinIndex") as SkinIndex | undefined;
+    if (!attr || !(attr.array instanceof Uint8Array)) return;
+
+    let wide = widened.get(attr);
+    if (!wide) {
+      const values = new Uint16Array(attr.count * attr.itemSize);
+      for (let i = 0; i < attr.count; i++) {
+        for (let c = 0; c < attr.itemSize; c++) {
+          values[i * attr.itemSize + c] = attr.getComponent(i, c);
+        }
+      }
+      wide = new THREE.BufferAttribute(values, attr.itemSize);
+      widened.set(attr, wide);
+    }
+    mesh.geometry.setAttribute("skinIndex", wide);
+  });
+}
+
+/**
+ * 환경광. 위는 하늘빛, 아래는 그늘빛으로 받아 정수리는 밝고 턱 밑은 어두워진다.
+ * 정면을 보는 면은 둘의 평균이라 예전 AmbientLight(0.6)와 밝기가 같다.
+ */
+const SKY_LIGHT = 0xffffff;
+const GROUND_LIGHT = 0x8c8c8c;
+const HEMI_INTENSITY = 0.75;
+/**
+ * 림 설정이 없는 모델에 넣는 윤곽 빛(MToon parametric rim). 가장자리만 밝아져 몸이
+ * 배경에서 떠 보인다. MToon 은 등 뒤 방향광도 앞면 전체에 그림자색을 더하므로
+ * 조명을 하나 더 두는 방식으로는 윤곽만 밝힐 수 없다.
+ */
+const RIM_STRENGTH = 0.25;
+const RIM_FRESNEL_POWER = 5;
+
+/** 재질이 쓰는 텍스처. MToon 은 텍스처를 유니폼에 둔다 */
+function materialTextures(material: THREE.Material): THREE.Texture[] {
+  const values =
+    material instanceof THREE.ShaderMaterial
+      ? Object.values(material.uniforms).map((u) => u.value as unknown)
+      : Object.values(material);
+  return values.filter((v): v is THREE.Texture => v instanceof THREE.Texture);
+}
+
+/**
+ * 작은 창에서 그릴 때 눈에 띄는 거친 부분을 다듬는다.
+ * - 텍스처를 크게 줄여 그리니 비스듬한 면의 눈·옷 무늬가 뭉개지지 않게 이방성 필터를 켠다
+ * - 머리카락 끝·속눈썹 같은 잘라낸 투명 부분은 MSAA 가 다듬지 않아 계단이 지므로
+ *   alpha-to-coverage 로 가장자리에도 MSAA 를 건다
+ * - 림 설정이 없는 MToon 재질에 옅은 윤곽 빛을 넣는다
+ */
+function refineMaterials(root: THREE.Object3D, anisotropy: number) {
+  root.traverse((obj) => {
+    const mesh = obj as THREE.Mesh;
+    if (!mesh.isMesh) return;
+    const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+    for (const material of materials) {
+      for (const texture of materialTextures(material)) texture.anisotropy = anisotropy;
+      if (material.alphaTest > 0) material.alphaToCoverage = true;
+      if (
+        material instanceof MToonMaterial &&
+        !material.isOutline &&
+        !material.matcapTexture &&
+        material.parametricRimColorFactor.equals(new THREE.Color(0, 0, 0))
+      ) {
+        material.parametricRimColorFactor.setScalar(RIM_STRENGTH);
+        material.parametricRimFresnelPowerFactor = RIM_FRESNEL_POWER;
+        material.parametricRimLiftFactor = 0;
+      }
+      material.needsUpdate = true;
+    }
+  });
+}
+
+/**
+ * 모션의 골반 이동에서 앞뒤·좌우를 지우고 높이만 남긴다. 걸어 나오거나 다가오는
+ * 모션도 제자리에서 움직이게 해서, 창 밖으로 나가 잘리지 않게 한다. 앉고 뛰는 높이
+ * 변화는 그대로 둔다.
+ */
+function pinHipsInPlace(clip: THREE.AnimationClip, vrm: VRM) {
+  const hips = vrm.humanoid?.getNormalizedBoneNode("hips");
+  const rest = vrm.humanoid?.normalizedRestPose.hips?.position;
+  if (!hips || !rest) return;
+  const track = clip.tracks.find((t) => t.name === `${hips.name}.position`);
+  if (!track || track.getValueSize() !== 3) return;
+  const values = track.values;
+  // 폭을 잰 T 포즈와 같은 자리, 곧 창 가운데에 세운다
+  const [x0, z0] = [rest[0], rest[2]];
+  for (let i = 0; i < values.length; i += 3) {
+    values[i] = x0;
+    values[i + 2] = z0;
+  }
+}
+
+/** VRM 캐릭터 한 명을 투명 캔버스에 그리고 상태에 맞춰 움직인다 */
+export class MateScene {
+  /** 한 프레임을 그린 직후 호출된다 */
+  onFrame: (() => void) | null = null;
+
+  private readonly renderer: THREE.WebGLRenderer;
+  private readonly supersampler: Supersampler;
+  private readonly scene = new THREE.Scene();
+  private readonly camera: THREE.PerspectiveCamera;
+  private vrm: VRM | null = null;
+  /** 로드를 시작할 때마다 오른다. 읽고 돌아왔을 때 값이 다르면 그 로드는 밀려난 것이다 */
+  private loadToken = 0;
+  private mixer: THREE.AnimationMixer | null = null;
+  private actions: Partial<Record<MateMood, THREE.AnimationAction>> = {};
+  /** 지금 재생 중인 모션. null 이면 기본 포즈가 뼈를 움직인다 */
+  private playing: THREE.AnimationAction | null = null;
+  /** 사라지는 중인 모션과 멈출 시각 */
+  private retiring: { action: THREE.AnimationAction; at: number }[] = [];
+  private mood: MateMood = "idle";
+  /** 마지막으로 콕 찔린 시각(`time` 기준) */
+  private pokedAt = -Infinity;
+  private raf = 0;
+  private lastFrame = 0;
+  private time = 0;
+  private nextBlink = 2;
+  private readonly expression: Record<ExpressionName, number> = {
+    happy: 0,
+    sad: 0,
+    surprised: 0,
+  };
+  /** 눈이 따라가는 지점. 씬에 넣어 두어야 월드 좌표가 갱신된다 */
+  private readonly gazeTarget = new THREE.Object3D();
+  private gazeCursor: { x: number; y: number } | null = null;
+  private view = { centerY: 1, distance: 5, visibleHeight: 2, headY: 1.4 };
+  private framing: MateFraming = "full";
+  private bounds = { minY: 0, maxY: 1.6, hipsY: 0.85, width: 1.6 };
+  /** 골반에서 발목까지 높이. 짝다리 기울기를 골반이 옆으로 가는 거리로 바꿀 때 쓴다 */
+  private legLength = 0.8;
+  /** 지금 모델과 보기 방식의 창 모양·여백 */
+  layout: MateLayout = { aspect: MIN_ASPECT, topInset: 0, bottomInset: 0 };
+  private readonly scratchVec = new THREE.Vector3();
+  private readonly scratchEuler = new THREE.Euler();
+  private readonly scratchQuat = new THREE.Quaternion();
+
+  constructor(canvas: HTMLCanvasElement, width: number, height: number) {
+    this.renderer = new THREE.WebGLRenderer({
+      canvas,
+      alpha: true,
+      // 계단 다듬기는 Supersampler 가 맡는다. 캔버스에는 다 섞인 그림만 옮겨 그린다
+      antialias: false,
+      // 클릭 영역 계산이 그린 뒤 언제든 캔버스를 읽을 수 있어야 한다
+      preserveDrawingBuffer: true,
+    });
+    // 캔버스는 화면 픽셀과 1:1 로 둔다. 크게 그려 줄이는 일은 Supersampler 가 정확히 한다
+    this.renderer.setPixelRatio(window.devicePixelRatio);
+    this.renderer.setSize(width, height, false);
+    this.renderer.setClearColor(0x000000, 0);
+    this.supersampler = new Supersampler(supersampleFactor(window.devicePixelRatio));
+    this.supersampler.resize(this.renderer);
+
+    this.camera = new THREE.PerspectiveCamera(FOV_DEG, width / height, 0.1, 50);
+    // three-vrm 예제의 π 는 그림자색이 밝은 모델에서 피부가 하얗게 날아 조금 낮춘다
+    const key = new THREE.DirectionalLight(0xffffff, 2.3);
+    key.position.set(1, 1.5, 2).normalize();
+    const sky = new THREE.HemisphereLight(SKY_LIGHT, GROUND_LIGHT, HEMI_INTENSITY);
+    this.scene.add(key, sky, this.gazeTarget);
+  }
+
+  /** 창 크기가 바뀌었을 때 그리는 크기를 맞춘다 */
+  resize(width: number, height: number) {
+    if (width <= 0 || height <= 0) return;
+    this.renderer.setSize(width, height, false);
+    this.supersampler.resize(this.renderer);
+    this.camera.aspect = width / height;
+    this.camera.updateProjectionMatrix();
+  }
+
+  /**
+   * 모델을 읽어 장면에 올린다. 읽는 사이 다른 로드가 시작됐으면 그쪽에 자리를 내주고
+   * false 를 준다. 파일이 크면 파싱이 길어서, 캐릭터를 연달아 바꾸면 로드가 겹친다.
+   */
+  async load(data: ArrayBuffer, motions: MateMotions = {}): Promise<boolean> {
+    const token = ++this.loadToken;
+    const loader = new GLTFLoader();
+    loader.register((parser) => new VRMLoaderPlugin(parser));
+    loader.register((parser) => new VRMAnimationLoaderPlugin(parser));
+    let gltf: GLTF;
+    try {
+      gltf = await loader.parseAsync(data, "");
+    } catch (e) {
+      // 밀려난 로드가 못 읽은 것은 새 모델과 상관없다
+      if (token !== this.loadToken) return false;
+      throw e;
+    }
+    if (token !== this.loadToken) {
+      // 아직 장면에 올리지 않았으니 여기서 치운다
+      VRMUtils.deepDispose(gltf.scene);
+      return false;
+    }
+    const vrm = gltf.userData.vrm as VRM | undefined;
+    if (!vrm) throw new Error("not a VRM file");
+
+    widenSkinIndices(gltf.scene);
+    VRMUtils.removeUnnecessaryVertices(gltf.scene);
+    VRMUtils.combineSkeletons(gltf.scene);
+    // VRM 0.x 는 -Z 를 본다. 1.0 과 같은 방향으로 돌린다
+    VRMUtils.rotateVRM0(vrm);
+    refineMaterials(vrm.scene, this.renderer.capabilities.getMaxAnisotropy());
+    // 팔을 움직이면 원래 경계 상자를 벗어나 통째로 잘릴 수 있다
+    vrm.scene.traverse((obj) => {
+      obj.frustumCulled = false;
+    });
+
+    this.unload();
+    this.vrm = vrm;
+    this.scene.add(vrm.scene);
+    if (vrm.lookAt) {
+      vrm.lookAt.target = this.gazeTarget;
+      // 모션 파일의 시선 트랙이 붙을 자리. 없으면 클립을 만들 때마다 경고가 난다
+      const proxy = new VRMLookAtQuaternionProxy(vrm.lookAt);
+      proxy.name = "lookAtQuaternionProxy";
+      vrm.scene.add(proxy);
+    }
+    this.measure(vrm);
+    this.frame();
+
+    const mixer = new THREE.AnimationMixer(vrm.scene);
+    this.mixer = mixer;
+    for (const mood of Object.keys(motions) as MateMood[]) {
+      const motion = motions[mood];
+      if (!motion) continue;
+      try {
+        const parsed = await loader.parseAsync(motion, "");
+        // 뒤 로드가 이 모델을 이미 치웠다. 남은 모션을 그쪽 모델에 걸면 안 된다
+        if (token !== this.loadToken) return false;
+        const animation = (parsed.userData.vrmAnimations as VRMAnimation[] | undefined)?.[0];
+        if (!animation) throw new Error("no VRM animation inside");
+        const clip = createVRMAnimationClip(animation, vrm);
+        pinHipsInPlace(clip, vrm);
+        this.actions[mood] = mixer.clipAction(clip);
+      } catch (e) {
+        // 한 파일이 잘못돼도 나머지와 기본 포즈로 계속 간다
+        console.warn(`[mate] motion for "${mood}" failed to load:`, e);
+      }
+    }
+    // 마지막 모션이 못 읽혀 catch 로 빠진 사이에 밀려났을 수도 있다
+    if (token !== this.loadToken) return false;
+
+    this.snapPose();
+    this.playMotion(0);
+    return true;
+  }
+
+  /** 클릭 반응: 잠깐 놀란 표정으로 몸을 뒤로 젖혔다 돌아온다. 모션 재생 중에도 겹쳐 보인다 */
+  poke() {
+    this.pokedAt = this.time;
+  }
+
+  /** 콕 찔린 반응의 세기. 0 → 1 → 0 으로 POKE_SECONDS 동안 */
+  private pokeAmount(): number {
+    const t = (this.time - this.pokedAt) / POKE_SECONDS;
+    if (t < 0 || t >= 1) return 0;
+    // 빨리 젖혔다가 천천히 돌아온다
+    return t < 0.25 ? t / 0.25 : 1 - (t - 0.25) / 0.75;
+  }
+
+  /**
+   * 모션이 뼈를 쓴 뒤 그 위에 젖히는 회전을 곱한다. 믹서가 매 프레임 뼈를 새로 쓰므로
+   * 쌓이지 않는다. 기본 포즈일 때는 `idlePose` 결과에 더하는 쪽을 쓴다(`tick`).
+   */
+  private leanBackOnMotion(amount: number) {
+    const humanoid = this.vrm?.humanoid;
+    if (!humanoid || amount === 0) return;
+    for (const [name, share] of [
+      ["spine", 0.6],
+      ["head", 0.4],
+    ] as const) {
+      const node = humanoid.getNormalizedBoneNode(name);
+      if (!node) continue;
+      this.scratchQuat.setFromEuler(this.scratchEuler.set(-POKE_LEAN * share * amount, 0, 0));
+      node.quaternion.multiply(this.scratchQuat);
+    }
+  }
+
+  setMood(mood: MateMood) {
+    if (mood === this.mood) return;
+    this.mood = mood;
+    this.playMotion(MOTION_FADE);
+  }
+
+  /**
+   * 지금 상태의 모션 파일이 이번 회차를 마칠 때까지 남은 시간(초). 다음 모션으로
+   * 넘어가는 동안(MOTION_FADE) 끝부분이 겹쳐 보이도록 그만큼 일찍 끝난 것으로 친다.
+   * 그 상태의 모션 파일이 없어 idle 모션이나 기본 포즈로 대신하는 중이면 0.
+   */
+  motionRemaining(): number {
+    const own = this.actions[this.mood];
+    if (!own || own !== this.playing) return 0;
+    const duration = own.getClip().duration;
+    if (!(duration > 0)) return 0;
+    return Math.max(0, duration - (own.time % duration) - MOTION_FADE);
+  }
+
+  /**
+   * 현재 상태의 모션 파일로 넘어간다. 파일이 없는 상태는 idle 모션을 이어 가고,
+   * idle 모션도 없으면 재생을 멈춰 기본 포즈에 넘긴다
+   */
+  private playMotion(fade: number) {
+    const next = this.actions[this.mood] ?? this.actions.idle ?? null;
+    if (next === this.playing) return;
+    if (this.playing) {
+      this.playing.fadeOut(fade);
+      this.retiring.push({ action: this.playing, at: this.time + fade });
+    }
+    if (next) {
+      this.retiring = this.retiring.filter((r) => r.action !== next);
+      next.reset().fadeIn(fade).play();
+    }
+    this.playing = next;
+  }
+
+  /**
+   * 다 사라진 모션을 멈춘다. 가중치 0 으로 계속 돌게 두면 믹서가 매 프레임 뼈를
+   * 재생 전 상태로 되돌려서, 기본 포즈가 그 위에서 한 걸음도 나아가지 못한다
+   */
+  private stopRetired() {
+    if (this.retiring.length === 0) return;
+    this.retiring = this.retiring.filter((r) => {
+      if (this.time < r.at) return true;
+      r.action.stop();
+      return false;
+    });
+  }
+
+  start() {
+    if (this.raf) return;
+    this.lastFrame = performance.now();
+    this.raf = requestAnimationFrame(this.tick);
+  }
+
+  dispose() {
+    cancelAnimationFrame(this.raf);
+    this.raf = 0;
+    this.onFrame = null;
+    // 읽는 중이던 로드가 치운 장면에 모델을 올리지 않게 한다
+    this.loadToken++;
+    this.unload();
+    this.supersampler.dispose();
+    this.renderer.dispose();
+  }
+
+  private unload() {
+    if (!this.vrm) return;
+    this.mixer?.stopAllAction();
+    this.mixer = null;
+    this.actions = {};
+    this.playing = null;
+    this.retiring = [];
+    this.scene.remove(this.vrm.scene);
+    VRMUtils.deepDispose(this.vrm.scene);
+    this.vrm = null;
+  }
+
+  /** 전신 또는 상반신 중 어디까지 보여줄지 바꾼다. 모델을 다시 읽지 않고 바로 적용된다 */
+  setFraming(framing: MateFraming) {
+    if (framing === this.framing) return;
+    this.framing = framing;
+    this.frame();
+  }
+
+  /**
+   * 포즈를 잡기 전(T 포즈)의 키, 골반 높이, 양팔 폭을 재 둔다. 손을 들면 경계 상자가
+   * 달라지기 때문. 사람 모델은 팔을 다 벌려도 T 포즈 폭을 넘지 못하므로, 창 폭을 이
+   * 값에 맞추면 제자리 동작은 잘리지 않는다.
+   */
+  private measure(vrm: VRM) {
+    vrm.scene.updateMatrixWorld(true);
+    const box = new THREE.Box3().setFromObject(vrm.scene);
+    const hips = vrm.humanoid?.getNormalizedBoneNode("hips");
+    this.bounds = {
+      minY: box.min.y,
+      maxY: box.max.y,
+      // 몸을 돌리는 모션도 있으니 앞뒤 깊이까지 포함해 더 큰 쪽을 쓴다
+      width: Math.max(box.max.x - box.min.x, box.max.z - box.min.z),
+      // 골반 뼈가 없는 모델은 키의 절반 조금 위로 본다
+      hipsY: hips
+        ? hips.getWorldPosition(this.scratchVec).y
+        : box.min.y + (box.max.y - box.min.y) * 0.53,
+    };
+    const foot = vrm.humanoid?.getNormalizedBoneNode("leftFoot");
+    this.legLength = foot
+      ? this.bounds.hipsY - foot.getWorldPosition(this.scratchVec).y
+      : (this.bounds.hipsY - box.min.y) * 0.9;
+  }
+
+  /**
+   * 골반을 짝다리 기울기만큼 옆으로 옮긴다. 다리는 `idlePose` 가 거꾸로 기울여 발을
+   * 제자리에 두므로, 골반이 다리 끝을 축으로 호를 그리며 살짝 내려앉기도 한다.
+   */
+  private applyHipsLean(lean: number, blend: number) {
+    const hips = this.vrm?.humanoid?.getNormalizedBoneNode("hips");
+    const rest = this.vrm?.humanoid?.normalizedRestPose.hips?.position;
+    if (!hips || !rest) return;
+    const goal = this.scratchVec.set(
+      rest[0] + this.legLength * Math.sin(lean),
+      rest[1] - this.legLength * (1 - Math.cos(lean)),
+      rest[2],
+    );
+    hips.position.lerp(goal, blend);
+  }
+
+  /** 보여줄 범위가 화면에 들어오도록 카메라를 놓는다 */
+  private frame() {
+    const { minY, maxY, hipsY } = this.bounds;
+    const height = maxY - minY;
+    // 상반신은 골반 바로 아래부터 머리끝까지. 전신은 발끝부터
+    const bottom = this.framing === "upper" ? hipsY - height * 0.04 : minY;
+    const shown = maxY - bottom;
+    const visibleHeight = shown * FIT_MARGIN;
+    const distance = visibleHeight / 2 / Math.tan(THREE.MathUtils.degToRad(FOV_DEG / 2));
+    // 여유는 대부분 위쪽에 둔다. 전신이면 발이 창 아래쪽에 붙고, 상반신이면
+    // 잘린 허리가 창 바닥에 닿아 떠 보이지 않는다
+    const centerY = bottom + visibleHeight / 2 - shown * 0.02;
+    this.view = {
+      centerY,
+      distance,
+      visibleHeight,
+      headY: maxY - height * 0.08,
+    };
+    this.gazeTarget.position.set(0, centerY, distance);
+    this.camera.position.set(0, centerY, distance);
+    this.camera.lookAt(0, centerY, 0);
+
+    // 캐릭터가 선 평면(z = 0) 기준. 머리와 발도 거의 이 평면에 있다
+    const viewTop = centerY + visibleHeight / 2;
+    const viewBottom = centerY - visibleHeight / 2;
+    const drawBottom = this.framing === "upper" ? viewBottom : minY;
+    const inset = (v: number) => THREE.MathUtils.clamp(v / visibleHeight, 0, 0.9);
+    const aspect = (this.bounds.width * SIDE_MARGIN) / visibleHeight;
+    this.layout = {
+      // 5% 단위로 올려서, 모델을 다시 읽을 때 창이 1px 씩 달라지지 않게
+      aspect: Math.max(MIN_ASPECT, Math.ceil(aspect * 20) / 20),
+      topInset: inset(viewTop - maxY),
+      bottomInset: inset(drawBottom - viewBottom),
+    };
+  }
+
+  /**
+   * 커서 위치를 알린다. 창 가운데가 (0, 0) 이고 단위는 창 높이, 아래·오른쪽이 +.
+   * null 이면 커서를 모르는 상태라 정면(카메라)을 본다.
+   */
+  setGaze(cursor: { x: number; y: number } | null) {
+    this.gazeCursor = cursor;
+  }
+
+  /** 눈이 보는 지점을 커서 쪽으로 부드럽게 옮긴다 */
+  private updateGaze(dt: number) {
+    const goal = this.scratchVec;
+    if (this.gazeCursor) {
+      // 멀리 있는 커서에 고개가 꺾이지 않게 창 두 개 높이쯤에서 자른다
+      const x = THREE.MathUtils.clamp(this.gazeCursor.x, -2, 2);
+      const y = THREE.MathUtils.clamp(this.gazeCursor.y, -2, 2);
+      goal.set(
+        x * this.view.visibleHeight,
+        this.view.centerY - y * this.view.visibleHeight,
+        this.view.distance * 0.5,
+      );
+    } else {
+      goal.copy(this.camera.position);
+    }
+    this.gazeTarget.position.lerp(goal, 1 - Math.exp(-dt * GAZE_FOLLOW));
+  }
+
+  /**
+   * 눈만 돌리면 어색하니 고개도 절반쯤 따라 돌린다. 기본 포즈일 때만 그렇다. 모션
+   * 파일은 고개도 동작의 일부라 덧붙이면 동작이 흐트러진다(눈은 계속 따라간다)
+   */
+  private turnHeadToGaze(pose: Pose) {
+    const target = this.gazeTarget.position;
+    const yaw = Math.atan2(target.x, target.z) * 0.5;
+    const pitch = Math.atan2(this.view.headY - target.y, target.z) * 0.5;
+    pose.head[0] += THREE.MathUtils.clamp(pitch, -HEAD_TURN_MAX, HEAD_TURN_MAX);
+    pose.head[1] += THREE.MathUtils.clamp(yaw, -HEAD_TURN_MAX, HEAD_TURN_MAX);
+  }
+
+  /** 첫 프레임에 T 포즈에서 팔이 내려오는 모습이 보이지 않게 목표 포즈로 바로 맞춘다 */
+  private snapPose() {
+    const { pose, lean } = idlePose(this.time);
+    this.applyPose(pose, 1);
+    this.applyHipsLean(lean, 1);
+    this.vrm?.update(0);
+  }
+
+  private applyPose(pose: Pose, blend: number) {
+    const humanoid = this.vrm?.humanoid;
+    if (!humanoid) return;
+    for (const name of Object.keys(pose) as BoneName[]) {
+      const node = humanoid.getNormalizedBoneNode(name);
+      if (!node) continue;
+      const [x, y, z] = pose[name];
+      this.scratchQuat.setFromEuler(this.scratchEuler.set(x, y, z));
+      node.quaternion.slerp(this.scratchQuat, blend);
+    }
+  }
+
+  private applyExpression(dt: number) {
+    const manager = this.vrm?.expressionManager;
+    if (!manager) return;
+    // 찔린 동안은 상태와 상관없이 놀란 표정
+    const target = this.pokeAmount() > 0 ? { surprised: 1 } : MOOD_EXPRESSION[this.mood];
+    const follow = 1 - Math.exp(-dt * EXPRESSION_FOLLOW);
+    for (const name of EXPRESSIONS) {
+      this.expression[name] += ((target[name] ?? 0) - this.expression[name]) * follow;
+      manager.setValue(name, this.expression[name]);
+    }
+
+    // 눈 깜빡임: 0.14초 동안 감았다 뜬다. 웃는 표정과 겹치면 눈이 뭉개져서 그때는 쉰다
+    const sinceBlink = this.time - this.nextBlink;
+    let blink = 0;
+    if (sinceBlink >= 0) {
+      blink = Math.sin(Math.min(sinceBlink / 0.14, 1) * Math.PI);
+      if (sinceBlink > 0.14) this.nextBlink = this.time + 2.5 + Math.random() * 3;
+    }
+    manager.setValue("blink", this.expression.happy > 0.3 ? 0 : blink);
+  }
+
+  private tick = (now: number) => {
+    this.raf = requestAnimationFrame(this.tick);
+    const elapsed = now - this.lastFrame;
+    if (elapsed < FRAME_INTERVAL_MS - 1) return;
+    this.lastFrame = now;
+    // 창이 가려졌다 돌아오면 한꺼번에 큰 시간이 들어온다. 물리가 튀지 않게 자른다
+    const dt = Math.min(elapsed / 1000, 0.1);
+    this.time += dt;
+
+    if (this.vrm) {
+      // 모션이 뼈를 먼저 쓰고, 모션이 없는 상태에서만 기본 포즈가 그 위에서 따라간다
+      this.stopRetired();
+      this.mixer?.update(dt);
+      this.updateGaze(dt);
+      const poke = this.pokeAmount();
+      if (this.playing) {
+        this.leanBackOnMotion(poke);
+      } else {
+        // 기본 포즈는 상태와 무관하게 이어진다. 상태가 바뀌어도 몸은 그대로고 표정만 바뀐다
+        const { pose, lean } = idlePose(this.time);
+        this.turnHeadToGaze(pose);
+        // 음수 x 가 뒤로 젖히는 쪽(+x 는 고개를 숙인다)
+        pose.spine[0] -= POKE_LEAN * 0.6 * poke;
+        pose.head[0] -= POKE_LEAN * 0.4 * poke;
+        // 반응이 따라가는 속도에 묻히지 않게 찔린 동안은 빨리 따라간다
+        const follow = poke > 0 ? POSE_FOLLOW * 3 : POSE_FOLLOW;
+        const blend = 1 - Math.exp(-dt * follow);
+        this.applyPose(pose, blend);
+        this.applyHipsLean(lean, blend);
+      }
+      this.applyExpression(dt);
+      this.vrm.update(dt);
+    }
+    this.supersampler.render(this.renderer, this.scene, this.camera);
+    this.onFrame?.();
+  };
+}

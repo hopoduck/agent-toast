@@ -181,6 +181,11 @@ pub fn create_manager() -> NotificationManagerState {
     Arc::new(Mutex::new(NotificationManager::new()))
 }
 
+/// Every live toast, oldest first.
+pub fn snapshot(state: &NotificationManagerState) -> Vec<NotificationData> {
+    state.lock().unwrap().notifications.clone()
+}
+
 /// Returns notification data for a specific window label
 pub fn get_notification_for_window(
     state: &NotificationManagerState,
@@ -216,6 +221,12 @@ pub fn show_notification(
     state: &NotificationManagerState,
     request: NotifyRequest,
 ) {
+    // Turn start/end signals for the desktop mate are not notifications: no
+    // toast, no stats, and they must not eat into the rate limit.
+    if crate::mate::handle_signal(app, state, &request) {
+        return;
+    }
+
     let stats_state = app.state::<crate::stats::StatsState>().inner().clone();
     let ev = request.event.clone();
     let src = request.source.clone();
@@ -380,6 +391,7 @@ pub fn show_notification(
     let y_offset = cumulative_offset(&mgr.notifications, &mgr.heights, index);
     let restack = (!replaced.is_empty()).then(|| (mgr.notifications.clone(), mgr.heights.clone()));
     drop(mgr);
+    crate::mate::refresh(app, state);
 
     // 대체된 토스트는 사용자가 처리한 게 아니므로 닫힘 사유 통계에 넣지 않는다.
     if let Some((remaining, heights)) = restack {
@@ -394,18 +406,11 @@ pub fn show_notification(
 
     // Create notification window
     {
-        let position = crate::setup::load_notification_position();
-        let monitor = crate::setup::load_notification_monitor();
+        let placement = Placement::current();
         // primary_monitor()/available_monitors() 는 메인 스레드에 왕복 질의하고
         // 응답 대기에 타임아웃이 없다. 먹통이면 여기서 못 빠져나온다.
         crate::watchdog::mark(crate::watchdog::Step::NotifyCalcPosition);
-        let (x, y) = calculate_notification_position(
-            app,
-            &position,
-            &monitor,
-            y_offset,
-            NOTIFICATION_HEIGHT,
-        );
+        let (x, y) = placement.position(app, y_offset, NOTIFICATION_HEIGHT);
 
         dispatch_build(app, state, data, (x, y), true);
     }
@@ -439,7 +444,7 @@ fn dispatch_build(
     // 메인 스레드에 태스크조차 못 넣은 경우(이벤트 루프 종료 등)도 되돌린다.
     if let Err(e) = dispatched {
         log::warn!("[NOTIFY] main-thread dispatch failed: id={}, err={}", id, e);
-        rollback_pending(state, &id);
+        rollback_pending(app, state, &id);
     }
 }
 
@@ -571,7 +576,7 @@ fn build_window(
         }
         Err(e) => {
             log::warn!("[NOTIFY] Window creation FAILED: id={}, err={}", data.id, e);
-            rollback_pending(state, &data.id);
+            rollback_pending(app, state, &data.id);
         }
     }
     crate::watchdog::mark(crate::watchdog::Step::Idle);
@@ -593,10 +598,12 @@ fn retry_canceled_build(
 ) {
     if !retry {
         log::warn!("[NOTIFY] webview {cause} again, dropping: id={id}");
-        rollback_pending(state, id);
+        rollback_pending(app, state, id);
         return;
     }
     let reassigned = state.lock().unwrap().reassign_id(id);
+    // 메이트가 들고 있는 id 도 새 것으로 바꿔야 클릭이 이 토스트를 찾는다.
+    crate::mate::refresh(app, state);
     let Some(data) = reassigned else {
         log::warn!("[NOTIFY] webview {cause}, toast already closed: id={id}");
         return;
@@ -608,10 +615,13 @@ fn retry_canceled_build(
 }
 
 /// 창이 실제로 안 만들어졌을 때 예약해 둔 자리를 되돌린다.
-fn rollback_pending(state: &NotificationManagerState, id: &str) {
-    let mut mgr = state.lock().unwrap();
-    mgr.notifications.retain(|n| n.id != id);
-    mgr.heights.remove(id);
+fn rollback_pending(app: &AppHandle, state: &NotificationManagerState, id: &str) {
+    {
+        let mut mgr = state.lock().unwrap();
+        mgr.notifications.retain(|n| n.id != id);
+        mgr.heights.remove(id);
+    }
+    crate::mate::refresh(app, state);
 }
 
 pub fn close_notification(
@@ -629,6 +639,7 @@ pub fn close_notification(
     let remaining: Vec<NotificationData> = mgr.notifications.clone();
     let heights = mgr.heights.clone();
     drop(mgr);
+    crate::mate::refresh(app, state);
 
     // Record exactly once per toast: only the first close (the one that actually
     // removed the entry) sees `found`. A racing second close finds nothing.
@@ -706,13 +717,15 @@ fn reposition_notifications(
     notifications: &[NotificationData],
     heights: &HashMap<String, f64>,
 ) {
-    let position = crate::setup::load_notification_position();
-    let monitor = crate::setup::load_notification_monitor();
+    if notifications.is_empty() {
+        return;
+    }
+    let placement = Placement::current();
 
     for (i, n) in notifications.iter().enumerate() {
         let y_offset = cumulative_offset(notifications, heights, i);
         let h = heights.get(&n.id).copied().unwrap_or(NOTIFICATION_HEIGHT);
-        let (x, y) = calculate_notification_position(app, &position, &monitor, y_offset, h);
+        let (x, y) = placement.position(app, y_offset, h);
 
         if let Some(win) = app.get_webview_window(&n.id) {
             let _ = win.set_position(tauri::Position::Logical(tauri::LogicalPosition::new(x, y)));
@@ -732,6 +745,77 @@ fn cumulative_offset(
         .take(index)
         .map(|n| heights.get(&n.id).copied().unwrap_or(NOTIFICATION_HEIGHT) + NOTIFICATION_MARGIN)
         .sum()
+}
+
+/// Where the toast stack lives. Resolved once per layout pass so a pass reads
+/// the settings file and the mate window once, not once per toast.
+enum Placement {
+    /// The desktop mate is on screen: toasts stack above it and follow it.
+    Mate(crate::mate::ToastAnchor),
+    /// The configured screen corner.
+    Corner { position: String, monitor: String },
+}
+
+impl Placement {
+    fn current() -> Self {
+        match crate::mate::toast_anchor() {
+            Some(anchor) => Placement::Mate(anchor),
+            None => Placement::Corner {
+                position: crate::setup::load_notification_position(),
+                monitor: crate::setup::load_notification_monitor(),
+            },
+        }
+    }
+
+    /// Top-left of a toast `height` tall with `y_offset` of stack before it, logical px.
+    fn position(&self, app: &AppHandle, y_offset: f64, height: f64) -> (f64, f64) {
+        match self {
+            Placement::Mate(anchor) => {
+                position_near_mate(anchor.rect, anchor.work_area, y_offset, height)
+            }
+            Placement::Corner { position, monitor } => {
+                calculate_notification_position(app, position, monitor, y_offset, height)
+            }
+        }
+    }
+}
+
+/// Stack toasts against the mate window: upward from its top edge, centered
+/// on it. A mate parked near the top of the screen has no room above, so the
+/// stack then runs downward beside it, on whichever side still fits.
+///
+/// `mate` and `work_area` are (x, y, w, h) in logical pixels. Which of the two
+/// layouts applies depends only on where the mate is, never on the toast, so
+/// every toast of one stack lands in the same column.
+fn position_near_mate(
+    mate: (f64, f64, f64, f64),
+    work_area: (f64, f64, f64, f64),
+    y_offset: f64,
+    height: f64,
+) -> (f64, f64) {
+    let (mx, my, mw, _) = mate;
+    let (wa_x, wa_y, wa_w, wa_h) = work_area;
+    let wa_right = wa_x + wa_w;
+
+    if my - wa_y >= NOTIFICATION_HEIGHT + 2.0 * NOTIFICATION_MARGIN {
+        let min_x = wa_x + NOTIFICATION_MARGIN;
+        let max_x = (wa_right - NOTIFICATION_WIDTH - NOTIFICATION_MARGIN).max(min_x);
+        let x = (mx + mw / 2.0 - NOTIFICATION_WIDTH / 2.0).clamp(min_x, max_x);
+        // Same overflow rule as the corner stack: park just off-screen.
+        let y =
+            (my - NOTIFICATION_MARGIN - y_offset - height).max(wa_y - height - NOTIFICATION_MARGIN);
+        (x, y)
+    } else {
+        let right_of_mate = mx + mw + NOTIFICATION_MARGIN;
+        let x = if right_of_mate + NOTIFICATION_WIDTH + NOTIFICATION_MARGIN <= wa_right {
+            right_of_mate
+        } else {
+            mx - NOTIFICATION_MARGIN - NOTIFICATION_WIDTH
+        };
+        let top = my.max(wa_y + NOTIFICATION_MARGIN);
+        let y = (top + y_offset).min(wa_y + wa_h + height + NOTIFICATION_MARGIN);
+        (x, y)
+    }
 }
 
 /// `height` is this window's OWN height — it drives the bottom-edge anchor and
@@ -979,6 +1063,60 @@ mod tests {
             event_display: event_display.to_string(),
             ..nd("notify-x")
         }
+    }
+
+    // ── position_near_mate tests ──
+
+    const WA: (f64, f64, f64, f64) = (0.0, 0.0, 1920.0, 1032.0);
+
+    #[test]
+    fn near_mate_stacks_upward_centered_on_it() {
+        // Mate 200x300 standing at the bottom, mid-screen.
+        let mate = (800.0, 732.0, 200.0, 300.0);
+        // Centered: 800 + 100 - 190 = 710. Bottom edge 10 above the mate's top.
+        assert_eq!(position_near_mate(mate, WA, 0.0, 140.0), (710.0, 582.0));
+        // The next toast sits above the first (140 + 10 of stack before it).
+        assert_eq!(position_near_mate(mate, WA, 150.0, 100.0), (710.0, 472.0));
+    }
+
+    #[test]
+    fn near_mate_keeps_the_stack_inside_the_screen_edges() {
+        // Mate in the bottom-left corner: centering would put the toast at x = -74.
+        let left = (16.0, 732.0, 200.0, 300.0);
+        assert_eq!(position_near_mate(left, WA, 0.0, 140.0).0, 10.0);
+        // Bottom-right corner: clamped to the right margin.
+        let right = (1704.0, 732.0, 200.0, 300.0);
+        assert_eq!(position_near_mate(right, WA, 0.0, 140.0).0, 1530.0);
+    }
+
+    #[test]
+    fn near_mate_at_the_top_stacks_downward_beside_it() {
+        // No room above: the stack runs down the mate's right side.
+        let top_left = (16.0, 20.0, 200.0, 300.0);
+        assert_eq!(position_near_mate(top_left, WA, 0.0, 140.0), (226.0, 20.0));
+        assert_eq!(
+            position_near_mate(top_left, WA, 150.0, 140.0),
+            (226.0, 170.0)
+        );
+        // Against the right edge the right side does not fit, so it goes left.
+        let top_right = (1704.0, 20.0, 200.0, 300.0);
+        assert_eq!(
+            position_near_mate(top_right, WA, 0.0, 140.0),
+            (1314.0, 20.0)
+        );
+    }
+
+    #[test]
+    fn near_mate_uses_one_layout_for_the_whole_stack() {
+        // Just enough room above for a default toast: stays in the upward layout
+        // even for a taller toast, which then overflows off the top like the
+        // corner stack does rather than jumping to the side.
+        let mate = (800.0, 160.0, 200.0, 300.0);
+        let (x, y) = position_near_mate(mate, WA, 0.0, 200.0);
+        assert_eq!(x, 710.0);
+        assert_eq!(y, -50.0);
+        // Far overflow parks just off-screen instead of running away.
+        assert_eq!(position_near_mate(mate, WA, 900.0, 140.0).1, -150.0);
     }
 
     // ── remove_session tests ──

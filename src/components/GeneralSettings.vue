@@ -20,6 +20,7 @@ import type { UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { open } from "@tauri-apps/plugin-dialog";
 import {
+  ChevronRight,
   Eye,
   FolderOpen,
   MonitorDot,
@@ -51,6 +52,8 @@ const positionOptions = [
 
 const emit = defineEmits<{
   "test-notification": [];
+  /** 메이트가 켜져 있어 위치를 메이트 탭에서 정한다 → 그 탭으로 이동 */
+  "open-mate": [];
 }>();
 
 const monitors = ref<MonitorInfo[]>([]);
@@ -139,7 +142,7 @@ function onResetSound() {
     <section class="anim-item flex flex-col gap-1.5" style="animation-delay:20ms">
       <div class="flex items-center gap-1.5 px-1">
         <Eye :size="12" class="text-muted-foreground/50" />
-        <span class="text-xs font-semibold uppercase tracking-[0.08em] text-muted-foreground/50">표시</span>
+        <span class="text-xs font-semibold uppercase tracking-[0.08em] text-muted-foreground/50">{{ t("general.section_display") }}</span>
       </div>
       <div class="rounded-[12px] border border-border overflow-hidden divide-y divide-border">
         <!-- Language -->
@@ -177,9 +180,27 @@ function onResetSound() {
     <section class="anim-item flex flex-col gap-1.5" style="animation-delay:60ms">
       <div class="flex items-center gap-1.5 px-1">
         <MonitorDot :size="12" class="text-muted-foreground/50" />
-        <span class="text-xs font-semibold uppercase tracking-[0.08em] text-muted-foreground/50">위치</span>
+        <span class="text-xs font-semibold uppercase tracking-[0.08em] text-muted-foreground/50">{{ t("general.section_position") }}</span>
       </div>
-      <div class="rounded-[12px] border border-border overflow-hidden divide-y divide-border">
+      <!-- 메이트가 켜져 있으면 알림이 캐릭터 위에 쌓여 모서리·모니터는 쓰이지 않으므로 대신 그 사실만 보여 준다 -->
+      <div
+        v-if="config.mate_enabled"
+        class="flex items-center justify-between gap-3 rounded-[12px] border border-border bg-card px-3.5 py-2.5"
+      >
+        <span class="text-sm font-medium text-foreground">{{ t("general.position_follows_mate") }}</span>
+        <button
+          type="button"
+          class="inline-flex shrink-0 items-center gap-0.5 text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
+          @click="emit('open-mate')"
+        >
+          {{ t("general.open_mate_settings") }}
+          <ChevronRight :size="12" />
+        </button>
+      </div>
+      <div
+        v-else
+        class="rounded-[12px] border border-border overflow-hidden divide-y divide-border"
+      >
         <!-- Corner position picker -->
         <div class="flex items-center justify-between bg-card px-3.5 py-2.5 gap-3 hover:bg-muted/20 transition-colors duration-100">
           <span class="text-sm font-medium text-foreground">{{ t("general.position") }}</span>
@@ -241,7 +262,7 @@ function onResetSound() {
     <section class="anim-item flex flex-col gap-1.5" style="animation-delay:100ms">
       <div class="flex items-center gap-1.5 px-1">
         <SlidersHorizontal :size="12" class="text-muted-foreground/50" />
-        <span class="text-xs font-semibold uppercase tracking-[0.08em] text-muted-foreground/50">동작</span>
+        <span class="text-xs font-semibold uppercase tracking-[0.08em] text-muted-foreground/50">{{ t("general.section_behavior") }}</span>
       </div>
       <div class="rounded-[12px] border border-border overflow-hidden divide-y divide-border">
         <!-- Auto dismiss -->

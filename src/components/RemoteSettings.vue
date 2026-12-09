@@ -120,6 +120,10 @@ const downloadSnippet = computed(() => {
 
 <template>
   <div class="flex flex-1 min-h-0 flex-col gap-4 overflow-y-auto">
+    <p class="anim-item text-[13px] text-muted-foreground" style="animation-delay: 0ms">
+      {{ t("remote.desc") }}
+    </p>
+
     <!-- Section: Server -->
     <section
       class="anim-item flex flex-col gap-1.5"

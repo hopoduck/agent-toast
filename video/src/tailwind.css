@@ -5,6 +5,14 @@
   /* Real values from src/global.css */
   --color-event-success: oklch(0.765 0.17 162);
   --color-event-success-deep: oklch(0.7 0.17 162);
+  /* Other event kinds, dark-theme values from src/global.css `.dark` */
+  --color-event-warning: oklch(0.82 0.16 84);
+  --color-event-warning-deep: oklch(0.76 0.16 84);
+  --color-event-error: oklch(0.7 0.19 22);
+  --color-event-error-deep: oklch(0.64 0.19 22);
+  --color-event-default: oklch(0.72 0.12 272);
+  --color-event-default-from: oklch(0.65 0.14 265);
+  --color-event-default-to: oklch(0.55 0.2 285);
   /* Restored to the real alpha (0.6) — same as App.vue.
      The video has the note app underneath, so the see-through is natural. */
   --color-overlay-bg: oklch(0.18 0.005 280 / 0.6);
@@ -18,7 +26,7 @@
   --color-toast-border: var(--toast-border);
   --color-toast-fg: var(--toast-fg);
   --color-toast-fg-dim: var(--toast-fg-dim);
-  /* Default sans for the whole video. The terminal uses its own monospace. */
+  /* Default sans for the whole video. Mono lives in :root below. */
   --font-sans: "Pretendard Variable", Pretendard, -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
 }
 
@@ -26,8 +34,13 @@
    (glow / ring / highlight / shadow / accent). Dark-theme values copied
    verbatim from src/global.css `.dark`, since the video background is dark. */
 :root {
+  /* Jetendard (JetBrains Mono + Pretendard) is read from the system fonts, so it must be installed */
+  --font-mono: Jetendard, ui-monospace, monospace;
   --event-success: oklch(0.765 0.17 162);
   --event-success-deep: oklch(0.7 0.17 162);
+  --event-warning: oklch(0.82 0.16 84);
+  --event-error: oklch(0.7 0.19 22);
+  --event-default: oklch(0.72 0.12 272);
   --toast-surface-from: oklch(0.27 0.012 280 / 0.8);
   --toast-surface-to: oklch(0.17 0.012 280 / 0.72);
   --toast-border: oklch(1 0 0 / 0.05);

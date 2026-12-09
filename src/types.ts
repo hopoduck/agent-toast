@@ -70,6 +70,60 @@ export interface HookConfig {
   toast_density: string;
   toast_font_sans: string;
   toast_font_mono: string;
+  mate_enabled: boolean;
+}
+
+/**
+ * `working` 은 알림은 없지만 에이전트가 일하는 중, `pet` 은 쓰다듬는 동안
+ * 프런트가 잠깐 덮어쓰는 상태다(Rust 는 보내지 않는다).
+ */
+export type MateMood = "idle" | "working" | "done" | "ask" | "error" | "pet";
+
+/** 내장 2D 메이트 캐릭터. `src/assets/mate/<이름>/` 폴더와 Rust `MATE_CHARACTERS` 와 맞춘다 */
+export const BUILTIN_MATE_CHARACTERS = ["toast"] as const;
+
+/** 3D 모델을 어디까지 보여줄지: 전신 또는 골반 위 상반신 */
+export type MateFraming = "full" | "upper";
+
+/** 메이트 크기 배율 범위. Rust `MATE_SCALE_MIN`/`MATE_SCALE_MAX` 와 같다 */
+export const MATE_SCALE_MIN = 0.5;
+export const MATE_SCALE_MAX = 2;
+
+/** 메이트의 겉모습 설정. Rust `get_mate_appearance` 가 돌려준다 */
+export interface MateAppearance {
+  /** 내장 캐릭터 이름 또는 사용자 캐릭터 `user:<이름>` */
+  character: string;
+  framing: MateFraming;
+}
+
+/**
+ * 캐릭터 폴더(`%LOCALAPPDATA%\agent-toast\characters`)에서 찾은 사용자 캐릭터.
+ * Rust `mate_characters::UserCharacter` 와 같다.
+ */
+export interface UserMateCharacter {
+  id: string;
+  name: string;
+  /** sprite = 그림 폴더(2D), vrm = 모델 파일(3D) */
+  kind: "sprite" | "vrm";
+  /** 2D 만: 상태 → 쓰는 그림 파일 이름 */
+  sprites: Record<string, string>;
+  /** 3D 만: 캐릭터 폴더에 모션 파일(`<상태>.vrma`)이 있는 상태 */
+  motions: string[];
+  /** 쓰는 파일이 바뀌면 달라진다. 미리보기를 다시 읽을 때를 안다 */
+  stamp: string;
+}
+
+/**
+ * 메이트 캐릭터가 보여줄 상태. 떠 있는 알림 중 캐릭터에 가장 가까운(가장 오래된) 것을
+ * 따라간다. 알림 스택은 캐릭터에서 멀어지는 쪽으로 쌓인다.
+ */
+export interface MateState {
+  mood: MateMood;
+  /** 따라가는 알림 id. 캐릭터 클릭 시 이 알림의 원본 창으로 이동 */
+  id: string | null;
+  source_hwnd: number;
+  /** 떠 있는 알림 전부, 가까운(오래된) 것부터. 새로 온 알림을 알아채는 데 쓴다 */
+  toasts: { id: string; mood: MateMood }[];
 }
 
 export interface AgentPresence {
