@@ -141,6 +141,13 @@ fn run_send(args: SendArgs) -> i32 {
     // The hook's stdin JSON carries the session id (always) and the dynamic
     // body candidates (with --dynamic), via the same core logic as the desktop CLI.
     let hook = agent_toast_core::dynamic::read_stdin_json();
+    // A turn the agent ended on the silent marker has nothing to show.
+    if hook
+        .as_ref()
+        .is_some_and(agent_toast_core::dynamic::is_silent_reply)
+    {
+        return 0;
+    }
     if args.dynamic {
         req.message = match &hook {
             Some(h) => agent_toast_core::dynamic::resolve_message(h, args.message.as_deref()),

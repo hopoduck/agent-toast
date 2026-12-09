@@ -163,6 +163,8 @@ agent-toast.exe --pid 1234 --event task_complete --dynamic   # Derive body from 
 
 `--dynamic` picks the body in order: `tool_input.description` → `tool_input.questions[].question` (Claude `AskUserQuestion`, Codex `request_user_input`) → `last_assistant_message` → `--message`.
 
+A turn whose `last_assistant_message` is exactly `NO_REPLY` sends no toast at all, with or without `--dynamic` (`dynamic::is_silent_reply`, checked by both CLIs before anything is sent). Orca ends the prompt of a bot's background turn (`~/.orca/bots/<bot>`, e.g. the "Look around" check every few hours) with "reply with only NO_REPLY to stay silent", and those sessions run the same global Stop hook as any other.
+
 Events: `task_complete`, `user_input_required`, `error`
 
 Orca's env vars are read from the CLI's environment (no argument or hook change) into one `orca: Option<OrcaSource>` field (`OrcaSource::from_vars` in `agent-toast-core`). `ORCA_TERMINAL_HANDLE` + `ORCA_TAB_ID` (every managed terminal) become `OrcaSource::Terminal`: the handle is what a toast click hands back to `terminal.focus`, the tab id is what skip and auto-close compare against Orca's recorded active tab. `ORCA_AGENT_SESSION_ID` (a chat tab, which has neither) becomes `OrcaSource::Chat`. `orca::is_on_screen` and `orca::bring_to_front` take the enum, so callers never branch on the kind. A new kind of Orca session is one more variant, not a new field on every struct literal. The CLI and the app are the same exe, so the pipe JSON shape needs no compatibility handling. Only the local Windows path sets it; `agent-toast-send` leaves it `None` because a remote host can reach neither the desktop's Orca runtime nor its state.

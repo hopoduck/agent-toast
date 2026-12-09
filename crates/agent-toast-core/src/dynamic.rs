@@ -105,6 +105,21 @@ pub fn resolve_message(hook: &Value, fallback: Option<&str>) -> Option<String> {
         .or_else(|| fallback.map(str::to_string))
 }
 
+/// What an agent answers when its harness told it to stay silent. Orca ends the
+/// prompt of a bot's background turn with "reply with only NO_REPLY to stay
+/// silent", so the turn finishes with exactly this text and nothing to read.
+pub const SILENT_REPLY_MARKER: &str = "NO_REPLY";
+
+/// Whether this hook reports a turn the agent ended on [`SILENT_REPLY_MARKER`]
+/// alone. Such a turn has nothing for the user, so the callers send no toast at
+/// all, with or without `--dynamic`. A reply that merely contains the marker is
+/// a real message and still shows.
+pub fn is_silent_reply(hook: &Value) -> bool {
+    extract_tool_description(hook).is_none()
+        && extract_questions(hook).is_none()
+        && extract_last_assistant_message(hook).as_deref() == Some(SILENT_REPLY_MARKER)
+}
+
 /// Agent session id from a hook payload. Claude Code and Codex both send
 /// `session_id` on every hook event.
 pub fn extract_session_id(hook: &Value) -> Option<String> {
@@ -332,5 +347,40 @@ mod tests {
         let hook = json!({ "last_assistant_message": "가".repeat(300) });
         let out = resolve_message(&hook, None).unwrap();
         assert_eq!(out.chars().count(), 200);
+    }
+
+    #[test]
+    fn silent_reply_is_the_marker_alone() {
+        assert!(is_silent_reply(
+            &json!({ "last_assistant_message": "NO_REPLY" })
+        ));
+        assert!(is_silent_reply(
+            &json!({ "last_assistant_message": "  NO_REPLY\n" })
+        ));
+    }
+
+    #[test]
+    fn silent_reply_ignores_a_message_that_only_mentions_the_marker() {
+        for message in ["NO_REPLY 대신 이걸 확인해 주세요", "no_reply", "Done!"] {
+            assert!(
+                !is_silent_reply(&json!({ "last_assistant_message": message })),
+                "{message}"
+            );
+        }
+        assert!(!is_silent_reply(&json!({})));
+    }
+
+    #[test]
+    fn silent_reply_never_hides_a_permission_or_question_hook() {
+        let permission = json!({
+            "tool_input": { "description": "Run tests" },
+            "last_assistant_message": "NO_REPLY"
+        });
+        assert!(!is_silent_reply(&permission));
+        let question = json!({
+            "tool_input": { "questions": [{ "question": "계속할까요?" }] },
+            "last_assistant_message": "NO_REPLY"
+        });
+        assert!(!is_silent_reply(&question));
     }
 }

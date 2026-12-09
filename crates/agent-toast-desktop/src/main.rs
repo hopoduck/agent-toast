@@ -268,6 +268,15 @@ fn main() {
     // and for Codex also the project folder (`cwd`), since Codex sets no
     // project env var.
     let hook_json = agent_toast_core::dynamic::read_stdin_json();
+    // A turn the agent ended on the silent marker (an Orca bot's background
+    // check with nothing to report) has nothing to show.
+    if hook_json
+        .as_ref()
+        .is_some_and(agent_toast_core::dynamic::is_silent_reply)
+    {
+        debug!("silent reply: no toast");
+        return;
+    }
     let session_id = hook_json
         .as_ref()
         .and_then(agent_toast_core::dynamic::extract_session_id);
