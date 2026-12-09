@@ -191,7 +191,7 @@ const fontVars = computed(() => {
 
 <template>
   <div
-    class="relative flex rounded-xl overflow-hidden select-none bg-gradient-to-b from-toast-surface-from to-toast-surface-to shadow-[var(--toast-shadow)] opacity-0 translate-x-5 scale-[0.97] transition-all duration-300 ease-out"
+    class="relative flex rounded-xl overflow-hidden select-none bg-gradient-to-b from-toast-surface-from to-toast-surface-to opacity-0 translate-x-5 scale-[0.97] transition-all duration-300 ease-out"
     :class="{ 'opacity-100! translate-x-0! scale-100!': show }"
     :style="{
       '--toast-accent': styles.accentVar,

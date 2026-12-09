@@ -122,7 +122,6 @@
   --toast-text-shadow: 0 0 2px oklch(1 0 0 / 0.7), 0 1px 3px oklch(1 0 0 / 0.5);
   --toast-glow: 26%;
   --toast-ring: 18%;
-  --toast-shadow: 0 14px 32px -12px oklch(0.2 0.02 280 / 0.28);
   /* App base: #1a1a2e dark blue-purple */
   --background: oklch(0.9856 0.0084 56.3169);
   --foreground: oklch(0.3353 0.0132 2.7676);
@@ -213,7 +212,6 @@
   --toast-text-shadow: 0 0 3px oklch(0 0 0 / 0.8), 0 1px 4px oklch(0 0 0 / 0.6);
   --toast-glow: 22%;
   --toast-ring: 8%;
-  --toast-shadow: 0 14px 32px -10px oklch(0 0 0 / 0.6);
   --background: oklch(0.2569 0.0169 352.4042);
   --foreground: oklch(0.9397 0.0119 51.3156);
   --card: oklch(0.3184 0.0176 341.4465);
