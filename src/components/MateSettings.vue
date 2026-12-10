@@ -98,7 +98,7 @@ const cards = computed<Card[]>(() => [
     kind: c.kind,
     image: images.get(c.id)?.url,
     // 갤러리에서 받은 캐릭터는 남의 것이라 다시 올리지 않는다
-    shareable: c.kind === "sprite" && !c.gallery_id,
+    shareable: !c.gallery_id,
   })),
 ]);
 
@@ -138,7 +138,11 @@ async function share(id: string) {
       },
     });
   } catch (e) {
-    toast.error(t("mate.share_error", { msg: String(e) }));
+    // 그대로는 올릴 수 없는 3D 캐릭터는 Rust 가 이유를 코드로 준다(mate_gallery::ERR_*)
+    const code = String(e);
+    if (code === "too_large") toast.error(t("mate.share_too_large"));
+    else if (code === "no_redistribution") toast.error(t("mate.share_no_redistribution"));
+    else toast.error(t("mate.share_error", { msg: code }));
   }
 }
 

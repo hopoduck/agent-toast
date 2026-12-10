@@ -111,7 +111,7 @@ export interface UserMateCharacter {
   motions: string[];
   /** 쓰는 파일이 바뀌면 달라진다. 미리보기를 다시 읽을 때를 안다 */
   stamp: string;
-  /** 2D 만: 갤러리에서 받은 캐릭터의 갤러리 id(폴더의 manifest.json). 직접 만든 건 null */
+  /** 갤러리에서 받은 캐릭터의 갤러리 id(폴더의 manifest.json). 직접 만든 건 null */
   gallery_id: string | null;
 }
 
@@ -124,8 +124,11 @@ export interface GalleryMateCharacter {
   description: string;
   /** 제출자가 고른 라이선스 id (`CC0-1.0`, `CC-BY-4.0`, `CC-BY-NC-4.0`, `gallery-only`) */
   license: string;
-  /** idle 그림 URL (카드 미리보기) */
+  /** sprite = 그림(2D), vrm = 모델(3D) */
+  kind: "sprite" | "vrm";
+  /** 카드 미리보기 URL: 2D 는 idle 그림, 3D 는 갤러리가 그려 둔 그림 */
   preview: string;
+  /** 2D 만: 받을 무드 그림 파일 이름 */
   files: string[];
 }
 

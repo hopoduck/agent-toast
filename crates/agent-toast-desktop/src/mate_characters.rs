@@ -61,8 +61,8 @@ pub struct UserCharacter {
     /// Changes whenever a file the character uses changes, so a preview knows
     /// to reload.
     pub stamp: String,
-    /// 2D only: the gallery id when the character was installed from the
-    /// gallery (`manifest.json` in its folder, see `mate_gallery`).
+    /// The gallery id when the character was installed from the gallery
+    /// (`manifest.json` in its folder, see `mate_gallery`).
     pub gallery_id: Option<String>,
 }
 
@@ -111,7 +111,7 @@ fn is_vrm(path: &Path) -> bool {
 }
 
 /// The model of a 3D character folder: its first `.vrm` by name.
-fn vrm_in(dir: &Path) -> Option<PathBuf> {
+pub(crate) fn vrm_in(dir: &Path) -> Option<PathBuf> {
     let mut models: Vec<PathBuf> = std::fs::read_dir(dir)
         .ok()?
         .flatten()
@@ -260,7 +260,7 @@ fn scan(dir: &Path) -> Vec<UserCharacter> {
                     sprites: BTreeMap::new(),
                     motions,
                     stamp: stamp(&files),
-                    gallery_id: None,
+                    gallery_id: gallery_id(&path),
                 })
             } else if path.is_dir() {
                 let sprites: BTreeMap<String, String> = SPRITE_STATES

@@ -145,13 +145,22 @@ watch(open, (isOpen) => {
             >
               {{ t("mate.gallery_by", { author: c.author }) }}
             </span>
-            <span
-              v-if="c.license"
-              class="max-w-full truncate rounded-[4px] border border-border px-1 text-[9px] leading-[14px] text-muted-foreground"
-              :title="licenseHint(c.license)"
-            >
-              {{ licenseName(c.license) }}
-            </span>
+            <div class="flex max-w-full items-center gap-1">
+              <span
+                v-if="c.kind === 'vrm'"
+                class="shrink-0 rounded-[4px] bg-primary/12 px-1 text-[9px] leading-[14px] font-semibold text-primary"
+                :title="t('mate.gallery_3d_desc')"
+              >
+                3D
+              </span>
+              <span
+                v-if="c.license"
+                class="truncate rounded-[4px] border border-border px-1 text-[9px] leading-[14px] text-muted-foreground"
+                :title="licenseHint(c.license)"
+              >
+                {{ licenseName(c.license) }}
+              </span>
+            </div>
             <p
               v-if="c.description"
               class="line-clamp-2 text-center text-[10px] leading-snug text-muted-foreground break-keep"
