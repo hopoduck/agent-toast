@@ -111,6 +111,22 @@ export interface UserMateCharacter {
   motions: string[];
   /** 쓰는 파일이 바뀌면 달라진다. 미리보기를 다시 읽을 때를 안다 */
   stamp: string;
+  /** 2D 만: 갤러리에서 받은 캐릭터의 갤러리 id(폴더의 manifest.json). 직접 만든 건 null */
+  gallery_id: string | null;
+}
+
+/** 갤러리 저장소가 올려 둔 캐릭터. Rust `mate_gallery::GalleryCharacter` 와 같다 */
+export interface GalleryMateCharacter {
+  /** 제출한 이슈 번호. 받은 캐릭터인지는 폴더 이름이 아니라 이 값으로 판정한다 */
+  id: string;
+  name: string;
+  author: string;
+  description: string;
+  /** 제출자가 고른 라이선스 id (`CC0-1.0`, `CC-BY-4.0`, `CC-BY-NC-4.0`, `gallery-only`) */
+  license: string;
+  /** idle 그림 URL (카드 미리보기) */
+  preview: string;
+  files: string[];
 }
 
 /**

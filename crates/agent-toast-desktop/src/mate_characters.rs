@@ -24,14 +24,15 @@ use std::path::{Component, Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 /// Prefix that sets user characters apart from the built-in ones in settings.
-const USER_PREFIX: &str = "user:";
+pub(crate) const USER_PREFIX: &str = "user:";
 
 /// Images a 2D character may provide. `idle` is required, the rest fall back
 /// to it (`poke` falls back to the squash effect alone).
-const SPRITE_STATES: [&str; 7] = ["idle", "working", "done", "ask", "error", "pet", "poke"];
+pub(crate) const SPRITE_STATES: [&str; 7] =
+    ["idle", "working", "done", "ask", "error", "pet", "poke"];
 
 /// Accepted image formats, in the order one is picked when a state has several.
-const SPRITE_EXTS: [&str; 3] = ["webp", "png", "gif"];
+pub(crate) const SPRITE_EXTS: [&str; 3] = ["webp", "png", "gif"];
 
 /// Moods a 3D character folder may hold a motion file for (`<mood>.vrma`).
 const MOTION_MOODS: [&str; 6] = ["idle", "working", "done", "ask", "error", "pet"];
@@ -57,9 +58,27 @@ pub struct UserCharacter {
     /// Changes whenever a file the character uses changes, so a preview knows
     /// to reload.
     pub stamp: String,
+    /// 2D only: the gallery id when the character was installed from the
+    /// gallery (`manifest.json` in its folder, see `mate_gallery`).
+    pub gallery_id: Option<String>,
 }
 
-fn characters_dir() -> PathBuf {
+/// Written into a character folder installed from the gallery. Its presence
+/// tells the character apart from one the user made, whatever the folder is
+/// renamed to.
+pub(crate) const GALLERY_META: &str = "manifest.json";
+
+/// Gallery id recorded in `dir`, if the character came from the gallery.
+pub(crate) fn gallery_id(dir: &Path) -> Option<String> {
+    #[derive(serde::Deserialize)]
+    struct Meta {
+        id: String,
+    }
+    let text = std::fs::read_to_string(dir.join(GALLERY_META)).ok()?;
+    serde_json::from_str::<Meta>(&text).ok().map(|m| m.id)
+}
+
+pub(crate) fn characters_dir() -> PathBuf {
     dirs::data_local_dir()
         .unwrap_or_else(|| PathBuf::from("."))
         .join("agent-toast")
@@ -71,7 +90,7 @@ pub fn is_user_id(id: &str) -> bool {
     entry_name(id).is_some()
 }
 
-fn entry_name(id: &str) -> Option<&str> {
+pub(crate) fn entry_name(id: &str) -> Option<&str> {
     let name = id.strip_prefix(USER_PREFIX)?;
     let mut parts = Path::new(name).components();
     match (parts.next(), parts.next()) {
@@ -114,7 +133,7 @@ fn motion_file(dir: &Path, mood: &str) -> PathBuf {
 }
 
 /// Image file for `state` in a character folder, picked by `SPRITE_EXTS` order.
-fn sprite_file(dir: &Path, state: &str) -> Option<String> {
+pub(crate) fn sprite_file(dir: &Path, state: &str) -> Option<String> {
     SPRITE_EXTS
         .iter()
         .map(|ext| format!("{state}.{ext}"))
@@ -163,6 +182,7 @@ fn scan(dir: &Path) -> Vec<UserCharacter> {
                     sprites: BTreeMap::new(),
                     motions,
                     stamp: stamp(&files),
+                    gallery_id: None,
                 })
             } else if path.is_dir() {
                 let sprites: BTreeMap<String, String> = SPRITE_STATES
@@ -180,6 +200,7 @@ fn scan(dir: &Path) -> Vec<UserCharacter> {
                     stamp: stamp(&files),
                     sprites,
                     motions: Vec::new(),
+                    gallery_id: gallery_id(&path),
                 })
             } else if is_vrm(&path) {
                 Some(UserCharacter {
@@ -189,6 +210,7 @@ fn scan(dir: &Path) -> Vec<UserCharacter> {
                     sprites: BTreeMap::new(),
                     motions: Vec::new(),
                     stamp: stamp(&[path]),
+                    gallery_id: None,
                 })
             } else {
                 None
@@ -316,6 +338,26 @@ mod tests {
         assert!(!is_user_id("user:a/b"));
         assert!(!is_user_id("user:a\\b"));
         assert!(!is_user_id("user:C:\\Windows"));
+    }
+
+    #[test]
+    fn a_gallery_manifest_marks_the_character_with_its_id() {
+        let dir = TempDir::new("gallery-id");
+        dir.touch("Mine/idle.png");
+        dir.touch("Got/idle.png");
+        std::fs::write(dir.0.join("Got").join(GALLERY_META), r#"{"id":"42"}"#).unwrap();
+
+        let ids: Vec<_> = scan(&dir.0)
+            .into_iter()
+            .map(|c| (c.name, c.gallery_id))
+            .collect();
+        assert_eq!(
+            ids,
+            vec![
+                ("Got".to_string(), Some("42".to_string())),
+                ("Mine".to_string(), None)
+            ]
+        );
     }
 
     #[test]

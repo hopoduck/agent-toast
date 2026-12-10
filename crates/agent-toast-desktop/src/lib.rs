@@ -5,6 +5,7 @@ mod global_sync;
 pub mod http_server;
 mod mate;
 mod mate_characters;
+mod mate_gallery;
 mod notification;
 pub mod orca;
 pub mod pipe;
@@ -487,6 +488,10 @@ pub fn run_app(initial_request: Option<NotifyRequest>, open_setup: bool) {
             mate_characters::read_mate_vrm,
             mate_characters::open_mate_characters_dir,
             mate_characters::mate_characters_dir,
+            mate_gallery::list_mate_gallery,
+            mate_gallery::install_mate_gallery,
+            mate_gallery::share_mate_character,
+            mate_gallery::open_mate_submit_form,
             mate::get_mate_scale,
             mate::set_mate_scale,
             mate::set_mate_layout

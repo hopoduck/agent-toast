@@ -22,6 +22,8 @@ Agent Toast 메이트 캐릭터 폴더 / Desktop mate characters folder
    - 그림이 없는 상태는 idle 그림을 대신 씁니다. poke 가 없으면 눌리는 효과만 보입니다.
    - 형식은 webp, png, gif 입니다. 움직이는 webp 와 gif 는 그대로 재생됩니다.
    - 한 상태에 여러 형식이 있으면 webp, png, gif 순으로 하나를 고릅니다.
+   - 갤러리에서 받은 캐릭터 폴더에는 manifest.json 이 들어 있습니다. 받은 캐릭터인지
+     알아보는 표식이라, 지우면 갤러리에서 다시 받을 수 있는 상태가 됩니다.
 
 2. 3D 캐릭터: VRM 모델
 
@@ -72,6 +74,9 @@ has an image AI draw a 2D character.
      squash effect plays.
    - Formats: webp, png, gif. Animated webp and gif play as they are.
    - When a state has several formats, one is picked in the order webp, png, gif.
+   - A character folder downloaded from the gallery holds a manifest.json. It
+     marks the character as downloaded; delete it and the gallery offers the
+     character again.
 
 2. 3D character: a VRM model
 

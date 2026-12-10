@@ -34,6 +34,7 @@ once_cell = "1"
 uuid = { version = "1", features = ["v4"] }
 url = "2"
 rusqlite = { version = "0.40", features = ["bundled"] }
+zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
 ureq = { version = "2", default-features = false }

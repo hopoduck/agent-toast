@@ -4,7 +4,15 @@ import { Slider } from "@/components/ui/slider";
 import { Switch } from "@/components/ui/switch";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { Box, FolderOpen, SlidersHorizontal, Smile, WandSparkles } from "@lucide/vue";
+import {
+  Box,
+  FolderOpen,
+  LayoutGrid,
+  Share2,
+  SlidersHorizontal,
+  Smile,
+  WandSparkles,
+} from "@lucide/vue";
 import {
   computed,
   defineAsyncComponent,
@@ -16,6 +24,7 @@ import {
 import { useI18n } from "vue-i18n";
 import { toast } from "vue-sonner";
 import MateCreateDialog from "./mate/MateCreateDialog.vue";
+import MateGalleryDialog from "./mate/MateGalleryDialog.vue";
 import type { MateModelSource } from "./mate/MateModel.vue";
 import { BUILTIN_SPRITES, loadUserSprite } from "./mate/mateSprites";
 import {
@@ -56,6 +65,8 @@ interface Card {
   kind: "sprite" | "vrm";
   /** 2D 미리보기 그림. 아직 못 읽었으면 undefined */
   image?: string;
+  /** 갤러리에 공유할 수 있다(사용자 2D 캐릭터만) */
+  shareable: boolean;
 }
 
 const appearance = ref<MateAppearance>({ character: "toast", framing: "full" });
@@ -63,6 +74,8 @@ const characters = ref<UserMateCharacter[]>([]);
 const listed = ref(false);
 /** 캐릭터 만들기 프롬프트 창 */
 const creating = ref(false);
+/** 갤러리 창 */
+const browsing = ref(false);
 
 /** 사용자 2D 캐릭터의 idle 그림(blob URL). 파일이 바뀌면(stamp) 다시 읽는다 */
 const images = shallowReactive(new Map<string, { stamp: string; url: string }>());
@@ -77,12 +90,15 @@ const cards = computed<Card[]>(() => [
     name: t(BUILTIN_NAME_KEYS[id]),
     kind: "sprite" as const,
     image: BUILTIN_SPRITES[id]?.idle,
+    shareable: false,
   })),
   ...characters.value.map((c) => ({
     id: c.id,
     name: c.name,
     kind: c.kind,
     image: images.get(c.id)?.url,
+    // 갤러리에서 받은 캐릭터는 남의 것이라 다시 올리지 않는다
+    shareable: c.kind === "sprite" && !c.gallery_id,
   })),
 ]);
 
@@ -97,6 +113,33 @@ async function select(id: string) {
   if (id === selectedId.value) return;
   appearance.value.character = id;
   appearance.value = await invoke<MateAppearance>("set_mate_appearance", { character: id });
+}
+
+/** 갤러리에서 받은 캐릭터를 목록에 올리고 바로 고른다 */
+async function onInstalled(id: string) {
+  await refresh();
+  await select(id);
+}
+
+/**
+ * 캐릭터를 zip 으로 묶어 다운로드 폴더에 두고 탐색기로 보여 준다. 제출 양식은 토스트 버튼으로
+ * 연다: Windows 는 방금 클릭된 프로그램만 창을 앞으로 띄우게 해서, 탐색기와 브라우저를 한꺼번에
+ * 열면 하나가 뒤에 깔린다.
+ */
+async function share(id: string) {
+  try {
+    await invoke<string>("share_mate_character", { id });
+    toast.success(t("mate.share_done"), {
+      description: t("mate.share_done_desc"),
+      duration: 30_000,
+      action: {
+        label: t("mate.share_open_form"),
+        onClick: () => void invoke("open_mate_submit_form"),
+      },
+    });
+  } catch (e) {
+    toast.error(t("mate.share_error", { msg: String(e) }));
+  }
 }
 
 async function setFraming(framing: MateFraming) {
@@ -258,6 +301,14 @@ onUnmounted(() => {
             variant="outline"
             size="sm"
             class="ml-auto h-7 text-xs"
+            @click="browsing = true"
+          >
+            <LayoutGrid /> {{ t("mate.gallery") }}
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            class="h-7 text-xs"
             @click="invoke('open_mate_characters_dir')"
           >
             <FolderOpen /> {{ t("mate.open_characters") }}
@@ -269,7 +320,7 @@ onUnmounted(() => {
               v-for="card in cards"
               :key="card.id"
               type="button"
-              class="relative flex min-w-0 flex-col items-center gap-1 rounded-[10px] border-2 px-1.5 pt-1.5 pb-2 transition-colors duration-100"
+              class="group/card relative flex min-w-0 flex-col items-center gap-1 rounded-[10px] border-2 px-1.5 pt-1.5 pb-2 transition-colors duration-100"
               :class="
                 card.id === selectedId
                   ? 'border-primary bg-primary/8'
@@ -302,6 +353,18 @@ onUnmounted(() => {
                 />
               </div>
               <span class="max-w-full truncate text-xs text-foreground">{{ card.name }}</span>
+
+              <!-- 갤러리에 공유: 카드 위에 올렸을 때만 보인다 -->
+              <span
+                v-if="card.shareable"
+                role="button"
+                :title="t('mate.share')"
+                :aria-label="t('mate.share')"
+                class="absolute top-1 right-1 flex size-6 cursor-pointer items-center justify-center rounded-[6px] border border-border bg-card/80 text-muted-foreground opacity-0 shadow-sm backdrop-blur-sm transition-opacity duration-100 group-hover/card:opacity-100 hover:text-foreground"
+                @click.stop="share(card.id)"
+              >
+                <Share2 :size="12" />
+              </span>
 
               <!-- 3D 보기 방식: 고른 카드 위에 떠 있어서 카드 높이를 바꾸지 않는다 -->
               <div
@@ -375,6 +438,11 @@ onUnmounted(() => {
     <MateCreateDialog
       v-model:open="creating"
       :existing-names="characters.map((c) => c.name)"
+    />
+    <MateGalleryDialog
+      v-model:open="browsing"
+      :installed-ids="characters.flatMap((c) => (c.gallery_id ? [c.gallery_id] : []))"
+      @installed="onInstalled"
     />
   </div>
 </template>
