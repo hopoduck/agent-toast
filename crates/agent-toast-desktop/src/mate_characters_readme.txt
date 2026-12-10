@@ -4,7 +4,7 @@ Agent Toast 메이트 캐릭터 폴더 / Desktop mate characters folder
 [한국어]
 
 이 폴더에 캐릭터를 넣으면 Agent Toast 설정의 "데스크톱 메이트" 탭에 나타납니다.
-폴더 이름(또는 모델 파일 이름)이 캐릭터 이름이 됩니다.
+캐릭터 하나는 폴더 하나이고, 폴더 이름이 캐릭터 이름이 됩니다.
 그 탭의 "프롬프트로 만들기"는 이미지 AI로 2D 캐릭터를 만드는 프롬프트를 줍니다.
 
 1. 2D 캐릭터: 그림이 든 폴더
@@ -25,13 +25,9 @@ Agent Toast 메이트 캐릭터 폴더 / Desktop mate characters folder
    - 갤러리에서 받은 캐릭터 폴더에는 manifest.json 이 들어 있습니다. 받은 캐릭터인지
      알아보는 표식이라, 지우면 갤러리에서 다시 받을 수 있는 상태가 됩니다.
 
-2. 3D 캐릭터: VRM 모델
+2. 3D 캐릭터: VRM 모델이 든 폴더
 
-   모델 파일 하나만 넣어도 됩니다.
-
-   내모델.vrm
-
-   상태별 모션을 쓰려면 폴더에 모델과 모션 파일을 같이 넣습니다.
+   폴더에 모델을 넣고, 상태별 모션을 쓰려면 모션 파일도 같이 넣습니다.
 
    내모델\
      내모델.vrm      모델 (VRM 0.x, 1.0)
@@ -47,6 +43,7 @@ Agent Toast 메이트 캐릭터 폴더 / Desktop mate characters folder
    - 모션 파일은 VRM Animation(.vrma) 형식이고, 이름은 위 여섯 가지만 읽습니다.
    - 폴더에 .vrm 이 여러 개 있으면 이름순으로 첫 번째를 씁니다.
    - 한 폴더에 .vrm 과 idle 그림이 같이 있으면 3D 캐릭터로 봅니다.
+   - 폴더 없이 .vrm 파일만 넣으면 앱이 같은 이름의 폴더를 만들어 그 안으로 옮깁니다.
 
 이 파일은 폴더를 열 때마다 앱이 새로 씁니다. 여기에 적은 내용은 남지 않습니다.
 
@@ -54,8 +51,8 @@ Agent Toast 메이트 캐릭터 폴더 / Desktop mate characters folder
 [English]
 
 Characters placed in this folder show up on the "Desktop Mate" tab of the
-Agent Toast settings. The folder name (or the model file name) becomes the
-character's name. "Make one with a prompt" on that tab gives you a prompt that
+Agent Toast settings. Each character is a folder, and the folder name becomes
+the character's name. "Make one with a prompt" on that tab gives you a prompt that
 has an image AI draw a 2D character.
 
 1. 2D character: a folder of images
@@ -78,13 +75,10 @@ has an image AI draw a 2D character.
      marks the character as downloaded; delete it and the gallery offers the
      character again.
 
-2. 3D character: a VRM model
+2. 3D character: a folder holding a VRM model
 
-   A single model file is enough.
-
-   MyModel.vrm
-
-   To use your own motions, put the model and the motion files in a folder.
+   Put the model in a folder, and the motion files next to it to use your own
+   motions.
 
    MyModel\
      MyModel.vrm     model (VRM 0.x, 1.0)
@@ -101,6 +95,8 @@ has an image AI draw a 2D character.
    - Motion files are VRM Animation (.vrma), and only the six names above are read.
    - When a folder holds several .vrm files, the first by name is used.
    - A folder holding both a .vrm and an idle image is a 3D character.
+   - A .vrm dropped in without a folder is moved by the app into a new folder
+     of the same name.
 
 The app rewrites this file every time the folder is opened. Anything you write
 here is lost.

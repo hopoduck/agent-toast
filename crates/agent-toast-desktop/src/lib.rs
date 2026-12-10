@@ -505,6 +505,10 @@ pub fn run_app(initial_request: Option<NotifyRequest>, open_setup: bool) {
             // (idempotent — records the key, so subsequent starts no-op).
             setup::run_dynamic_message_migration();
 
+            // A bare .vrm was a character up to v1.8.0; every character is a
+            // folder now. Runs before the mate opens so it reads the new id
+            mate_characters::migrate_bare_models();
+
             // System tray
             let tray_handle = handle.clone();
             let (label_settings, label_update, label_restart, label_quit) =

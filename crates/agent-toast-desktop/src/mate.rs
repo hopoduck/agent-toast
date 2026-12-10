@@ -479,6 +479,12 @@ pub fn set_mate_appearance(
     Ok(get_mate_appearance())
 }
 
+/// Tell the mate window its saved appearance changed behind its back (a moved
+/// model, see `mate_characters::migrate_bare_models`).
+pub fn reload_appearance(app: &AppHandle) {
+    let _ = app.emit_to(LABEL, "mate-config", ());
+}
+
 #[tauri::command]
 pub fn get_mate_scale() -> f64 {
     setup::read_mate_scale()

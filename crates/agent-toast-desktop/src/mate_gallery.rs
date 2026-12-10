@@ -23,8 +23,8 @@
 //! only, a size cap, and bytes that really are the image format they claim.
 
 use crate::mate_characters::{
-    characters_dir, entry_name, gallery_id, sprite_file, GALLERY_META, SPRITE_EXTS, SPRITE_STATES,
-    USER_PREFIX,
+    characters_dir, entry_name, free_folder, gallery_id, sprite_file, GALLERY_META, SPRITE_EXTS,
+    SPRITE_STATES, USER_PREFIX,
 };
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
@@ -225,14 +225,6 @@ fn installed_folder(dir: &Path, id: &str) -> Option<PathBuf> {
         .flatten()
         .map(|entry| entry.path())
         .find(|path| path.is_dir() && gallery_id(path).as_deref() == Some(id))
-}
-
-/// `name`, or `name (2)`, `name (3)`, ... when a folder of that name exists.
-fn free_folder(dir: &Path, name: &str) -> Result<String, String> {
-    std::iter::once(name.to_string())
-        .chain((2..100).map(|n| format!("{name} ({n})")))
-        .find(|candidate| !dir.join(candidate).exists())
-        .ok_or_else(|| format!("no free folder name for {name}"))
 }
 
 /// Writes `character` into a new folder of `dir`, downloading each image

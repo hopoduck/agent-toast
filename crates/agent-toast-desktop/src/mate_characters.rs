@@ -9,9 +9,12 @@
 //!   that mood; moods without one keep the `idle` motion, or the built-in
 //!   resting pose when there is no `idle.vrma` either, and only the expression
 //!   changes. A model wins over an `idle` image when a folder has both.
-//! - A bare `.vrm` file is a 3D character with no motion files.
+//! - Every character is a folder. A bare `.vrm` file was a character of its
+//!   own up to v1.8.0, so one found in the folder is moved into a folder of
+//!   its name (`migrate_bare_models`) rather than dropped, and a selection of
+//!   it follows the move.
 //!
-//! The folder or file name is the character's name. Characters are addressed
+//! The folder name is the character's name. Characters are addressed
 //! as `user:<entry name>`, and that name may only ever be a single entry of
 //! the characters folder, so the webview cannot reach any other file.
 //!
@@ -121,10 +124,85 @@ fn vrm_in(dir: &Path) -> Option<PathBuf> {
 
 /// The model file a 3D character `entry` (a folder or a bare `.vrm`) draws.
 fn model_of(entry: &Path) -> Option<PathBuf> {
-    if entry.is_dir() {
-        vrm_in(entry)
-    } else {
-        is_vrm(entry).then(|| entry.to_path_buf())
+    entry.is_dir().then(|| vrm_in(entry)).flatten()
+}
+
+/// `name`, or `name (2)`, `name (3)`, ... when an entry of that name exists.
+pub(crate) fn free_folder(dir: &Path, name: &str) -> Result<String, String> {
+    std::iter::once(name.to_string())
+        .chain((2..100).map(|n| format!("{name} ({n})")))
+        .find(|candidate| !dir.join(candidate).exists())
+        .ok_or_else(|| format!("no free folder name for {name}"))
+}
+
+/// Moves each bare `.vrm` in `dir` into a new folder named after it
+/// (`Model.vrm` → `Model/Model.vrm`, or `Model (2)/` when `Model` is taken).
+/// Returns `(old entry, new entry)` for every model moved. A model that
+/// cannot be moved (locked by another program) stays where it is and is not
+/// listed until a later pass manages it.
+fn wrap_bare_models(dir: &Path) -> Vec<(String, String)> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut models: Vec<PathBuf> = entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| is_vrm(path))
+        .collect();
+    models.sort();
+
+    let mut moved = Vec::new();
+    for model in models {
+        let (Some(file), Some(stem)) = (
+            model.file_name().and_then(|n| n.to_str()),
+            model.file_stem().and_then(|n| n.to_str()),
+        ) else {
+            continue;
+        };
+        let result = free_folder(dir, stem).and_then(|folder| {
+            let target = dir.join(&folder);
+            std::fs::create_dir(&target).map_err(|e| e.to_string())?;
+            std::fs::rename(&model, target.join(file)).map_err(|e| {
+                let _ = std::fs::remove_dir(&target);
+                e.to_string()
+            })?;
+            Ok(folder)
+        });
+        match result {
+            Ok(folder) => moved.push((file.to_string(), folder)),
+            Err(e) => log::warn!("[MATE] failed to move {file} into a folder: {e}"),
+        }
+    }
+    moved
+}
+
+/// The selection to save after `moved`, when it named a model that moved.
+fn moved_selection(selected: &str, moved: &[(String, String)]) -> Option<String> {
+    let entry = entry_name(selected)?;
+    moved
+        .iter()
+        .find(|(old, _)| old == entry)
+        .map(|(_, new)| format!("{USER_PREFIX}{new}"))
+}
+
+/// Puts every bare `.vrm` of the characters folder into a folder of its own
+/// and moves the saved selection along. Returns true when the selection
+/// changed, so a running mate can be told to reload.
+pub fn migrate_bare_models() -> bool {
+    let moved = wrap_bare_models(&characters_dir());
+    if moved.is_empty() {
+        return false;
+    }
+    log::info!("[MATE] moved bare models into folders: {moved:?}");
+    let Some(selected) = moved_selection(&crate::setup::read_mate_character(), &moved) else {
+        return false;
+    };
+    match crate::setup::write_mate_character(&selected) {
+        Ok(()) => true,
+        Err(e) => {
+            log::warn!("[MATE] failed to follow the moved model in settings: {e}");
+            false
+        }
     }
 }
 
@@ -202,16 +280,6 @@ fn scan(dir: &Path) -> Vec<UserCharacter> {
                     motions: Vec::new(),
                     gallery_id: gallery_id(&path),
                 })
-            } else if is_vrm(&path) {
-                Some(UserCharacter {
-                    id: format!("{USER_PREFIX}{file_name}"),
-                    name: path.file_stem()?.to_str()?.to_string(),
-                    kind: CharacterKind::Vrm,
-                    sprites: BTreeMap::new(),
-                    motions: Vec::new(),
-                    stamp: stamp(&[path]),
-                    gallery_id: None,
-                })
             } else {
                 None
             }
@@ -228,9 +296,13 @@ fn read_bytes(path: &Path) -> Result<tauri::ipc::Response, String> {
 }
 
 /// Every usable user character, sorted by name. The settings window polls this
-/// while the mate tab is open, so it only lists the folder and stats files.
+/// while the mate tab is open, so it only lists the folder and stats files,
+/// plus moving a bare `.vrm` dropped in meanwhile into a folder.
 #[tauri::command]
-pub fn list_mate_characters() -> Vec<UserCharacter> {
+pub fn list_mate_characters(app: tauri::AppHandle) -> Vec<UserCharacter> {
+    if migrate_bare_models() {
+        crate::mate::reload_appearance(&app);
+    }
     scan(&characters_dir())
 }
 
@@ -366,7 +438,7 @@ mod tests {
         dir.touch("Cat/idle.gif");
         dir.touch("Cat/done.webp");
         dir.touch("Cat/notes.txt");
-        dir.touch("Model.VRM");
+        dir.touch("Model/Model.VRM");
         dir.touch("readme.txt");
 
         let found = scan(&dir.0);
@@ -378,7 +450,7 @@ mod tests {
             summary,
             vec![
                 ("user:Cat", "Cat", CharacterKind::Sprite),
-                ("user:Model.VRM", "Model", CharacterKind::Vrm),
+                ("user:Model", "Model", CharacterKind::Vrm),
             ]
         );
         let sprites: Vec<_> = found[0].sprites.iter().collect();
@@ -439,13 +511,48 @@ mod tests {
     }
 
     #[test]
-    fn a_bare_model_file_has_no_motions() {
+    fn a_bare_model_file_is_not_a_character() {
         let dir = TempDir::new("bare-vrm");
         dir.touch("Model.vrm");
+        assert!(scan(&dir.0).is_empty());
+    }
+
+    #[test]
+    fn a_bare_model_is_moved_into_a_folder_of_its_name() {
+        let dir = TempDir::new("wrap");
+        dir.touch("Model.vrm");
+        // Motions lying next to a bare model were never read; they stay put
         dir.touch("done.vrma");
-        let found = scan(&dir.0);
-        assert_eq!(found.len(), 1);
-        assert!(found[0].motions.is_empty());
+        // A taken name gets a number, and the existing folder is left alone
+        dir.touch("Taken.vrm");
+        dir.touch("Taken/idle.png");
+
+        let moved = wrap_bare_models(&dir.0);
+        assert_eq!(
+            moved,
+            vec![
+                ("Model.vrm".to_string(), "Model".to_string()),
+                ("Taken.vrm".to_string(), "Taken (2)".to_string()),
+            ]
+        );
+        assert!(dir.0.join("Model/Model.vrm").is_file());
+        assert!(dir.0.join("Taken (2)/Taken.vrm").is_file());
+        assert!(dir.0.join("done.vrma").is_file());
+        let ids: Vec<_> = scan(&dir.0).into_iter().map(|c| c.id).collect();
+        assert_eq!(ids, ["user:Model", "user:Taken", "user:Taken (2)"]);
+        // Nothing left to move on the next pass
+        assert!(wrap_bare_models(&dir.0).is_empty());
+    }
+
+    #[test]
+    fn a_selection_follows_its_moved_model() {
+        let moved = vec![("Model.vrm".to_string(), "Model (2)".to_string())];
+        assert_eq!(
+            moved_selection("user:Model.vrm", &moved).as_deref(),
+            Some("user:Model (2)")
+        );
+        assert_eq!(moved_selection("user:Other.vrm", &moved), None);
+        assert_eq!(moved_selection("toast", &moved), None);
     }
 
     #[test]

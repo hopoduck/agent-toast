@@ -206,6 +206,12 @@ async function refresh() {
     if (loaded?.stamp !== c.stamp) void loadPreview(c);
   }
 
+  // 폴더 없이 놓인 모델은 목록을 읽을 때 폴더로 옮겨지고 저장된 선택값도 따라 바뀐다.
+  // 고른 캐릭터가 목록에 없으면 선택값을 다시 읽어 옛 id 를 붙들지 않는다
+  if (appearance.value.character.startsWith("user:") && !list.some((c) => c.id === appearance.value.character)) {
+    appearance.value = await invoke<MateAppearance>("get_mate_appearance");
+  }
+
   // 고른 캐릭터가 생기거나, 사라지거나, 파일이 바뀌면 메이트에게 다시 그리게 한다
   const id = appearance.value.character;
   if (!first && before.get(id) !== list.find((c) => c.id === id)?.stamp) {
