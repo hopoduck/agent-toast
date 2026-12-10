@@ -5,6 +5,7 @@ Agent Toast 메이트 캐릭터 폴더 / Desktop mate characters folder
 
 이 폴더에 캐릭터를 넣으면 Agent Toast 설정의 "데스크톱 메이트" 탭에 나타납니다.
 폴더 이름(또는 모델 파일 이름)이 캐릭터 이름이 됩니다.
+그 탭의 "프롬프트로 만들기"는 이미지 AI로 2D 캐릭터를 만드는 프롬프트를 줍니다.
 
 1. 2D 캐릭터: 그림이 든 폴더
 
@@ -52,7 +53,8 @@ Agent Toast 메이트 캐릭터 폴더 / Desktop mate characters folder
 
 Characters placed in this folder show up on the "Desktop Mate" tab of the
 Agent Toast settings. The folder name (or the model file name) becomes the
-character's name.
+character's name. "Make one with a prompt" on that tab gives you a prompt that
+has an image AI draw a 2D character.
 
 1. 2D character: a folder of images
 

@@ -256,6 +256,13 @@ fn write_readme(dir: &Path) -> std::io::Result<()> {
     std::fs::write(dir.join(README_NAME), format!("\u{feff}{README_TEXT}"))
 }
 
+/// Absolute path of the characters folder, written into the character-making
+/// prompt so an agent that can write files saves straight into it.
+#[tauri::command]
+pub fn mate_characters_dir() -> String {
+    characters_dir().to_string_lossy().into_owned()
+}
+
 /// Show the characters folder in Explorer, creating it on first use.
 #[tauri::command]
 pub fn open_mate_characters_dir() -> Result<(), String> {

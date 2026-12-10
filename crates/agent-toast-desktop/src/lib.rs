@@ -486,6 +486,7 @@ pub fn run_app(initial_request: Option<NotifyRequest>, open_setup: bool) {
             mate_characters::read_mate_sprite,
             mate_characters::read_mate_vrm,
             mate_characters::open_mate_characters_dir,
+            mate_characters::mate_characters_dir,
             mate::get_mate_scale,
             mate::set_mate_scale,
             mate::set_mate_layout

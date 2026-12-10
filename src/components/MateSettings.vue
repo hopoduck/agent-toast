@@ -4,7 +4,7 @@ import { Slider } from "@/components/ui/slider";
 import { Switch } from "@/components/ui/switch";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { Box, FolderOpen, SlidersHorizontal, Smile } from "@lucide/vue";
+import { Box, FolderOpen, SlidersHorizontal, Smile, WandSparkles } from "@lucide/vue";
 import {
   computed,
   defineAsyncComponent,
@@ -15,6 +15,7 @@ import {
 } from "vue";
 import { useI18n } from "vue-i18n";
 import { toast } from "vue-sonner";
+import MateCreateDialog from "./mate/MateCreateDialog.vue";
 import type { MateModelSource } from "./mate/MateModel.vue";
 import { BUILTIN_SPRITES, loadUserSprite } from "./mate/mateSprites";
 import {
@@ -60,6 +61,8 @@ interface Card {
 const appearance = ref<MateAppearance>({ character: "toast", framing: "full" });
 const characters = ref<UserMateCharacter[]>([]);
 const listed = ref(false);
+/** 캐릭터 만들기 프롬프트 창 */
+const creating = ref(false);
 
 /** 사용자 2D 캐릭터의 idle 그림(blob URL). 파일이 바뀌면(stamp) 다시 읽는다 */
 const images = shallowReactive(new Map<string, { stamp: string; url: string }>());
@@ -323,14 +326,14 @@ onUnmounted(() => {
               </div>
             </button>
 
-            <!-- 사용자 캐릭터를 넣는 곳 안내 -->
+            <!-- 이미지 AI 로 캐릭터를 만드는 프롬프트. 폴더 열기는 위 헤더 버튼에 있다 -->
             <button
               type="button"
               class="flex min-w-0 flex-col items-center justify-center gap-1 rounded-[10px] border-2 border-dashed border-border px-2 text-center text-[11px] leading-snug break-keep text-muted-foreground transition-colors duration-100 hover:bg-muted/40 hover:text-foreground"
-              @click="invoke('open_mate_characters_dir')"
+              @click="creating = true"
             >
-              <FolderOpen :size="18" class="opacity-60" />
-              {{ t("mate.add_hint") }}
+              <WandSparkles :size="18" class="opacity-60" />
+              {{ t("mate.create_card") }}
             </button>
           </div>
         </div>
@@ -368,5 +371,10 @@ onUnmounted(() => {
         </div>
       </section>
     </div>
+
+    <MateCreateDialog
+      v-model:open="creating"
+      :existing-names="characters.map((c) => c.name)"
+    />
   </div>
 </template>
