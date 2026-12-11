@@ -11,8 +11,6 @@ import type { MateFraming, MateMood } from "../../types";
 import { type BoneName, idlePose, type Pose } from "./matePoses";
 import { Supersampler } from "./supersample";
 
-/** 30fps 면 캐릭터 한 명에 충분하고 GPU 사용이 절반으로 준다 */
-const FRAME_INTERVAL_MS = 1000 / 30;
 /**
  * CSS 픽셀 하나를 가로·세로 몇 개로 쪼개 그린 뒤 평균 낼지. 고배율 화면은 캔버스가 이미
  * 커서 화면 픽셀당 배율을 낮추되, 2 보다는 줄이지 않는다(100% 3, 125~200% 2)
@@ -604,8 +602,8 @@ export class MateScene {
 
   private tick = (now: number) => {
     this.raf = requestAnimationFrame(this.tick);
+    // 프레임은 모니터 주사율 그대로 그린다. 30fps 로 묶으면 고주사율 화면에서 움직임이 끊겨 보인다
     const elapsed = now - this.lastFrame;
-    if (elapsed < FRAME_INTERVAL_MS - 1) return;
     this.lastFrame = now;
     // 창이 가려졌다 돌아오면 한꺼번에 큰 시간이 들어온다. 물리가 튀지 않게 자른다
     const dt = Math.min(elapsed / 1000, 0.1);
