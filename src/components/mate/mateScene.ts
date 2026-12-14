@@ -7,7 +7,7 @@ import {
 } from "@pixiv/three-vrm-animation";
 import * as THREE from "three";
 import { type GLTF, GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
-import type { MateFraming, MateMood } from "../../types";
+import { GESTURE_REST, type MateFraming, type MateGesture, type MateMood } from "../../types";
 import { type BoneName, idlePose, type Pose } from "./matePoses";
 import { Supersampler } from "./supersample";
 
@@ -48,10 +48,36 @@ const POKE_SECONDS = 0.6;
 const POKE_LEAN = 0.14;
 
 /**
- * 상태별 모션 파일(.vrma) 내용. 파일이 없는 상태는 idle 모션을 쓰고, 그것도 없으면
- * 코드로 만든 기본 포즈(쉬는 자세)로 선다. 어느 쪽이든 표정은 상태를 따른다
+ * 끄는 동안의 몸짓(`setGesture`)과 착지(`land`). 모두 모델 전체를 감싼 묶음(rig)을 돌리고
+ * 눌러서 보여 준다. 뼈를 건드리지 않으니 모션 파일이든 기본 포즈든 그 위에 그대로 겹친다.
  */
-export type MateMotions = Partial<Record<MateMood, ArrayBuffer>>;
+/** 끌려가며 기우는 최대 각도(rad)와 따라가는 속도(1/s) */
+const MAX_TILT = 0.16;
+const TILT_FOLLOW = 8;
+/** 걸을 때 끄는 쪽으로 몸을 돌리는 각도(rad). 완전한 옆모습보다 조금 덜 돌려 얼굴이 보이게 */
+const WALK_TURN = Math.PI * 0.42;
+const TURN_FOLLOW = 10;
+/** 걷기 모션 빠르기 배율의 범위. 너무 느리거나 빠르면 다리가 허우적거린다 */
+const WALK_RATE_MIN = 0.6;
+const WALK_RATE_MAX = 2.5;
+/**
+ * 제자리 걷기 모션(골반이 앞으로 나가지 않는 것)은 원래 빠르기를 알 수 없다. 그때는
+ * 다리 길이에 이 값을 곱한 것(m/s)을 그 모션의 빠르기로 본다. 보통 걸음이 다리 길이의 1.5배쯤
+ */
+const WALK_SPEED_PER_LEG = 1.5;
+/** 착지: 눌리는 깊이, 흔들림이 잦아드는 속도(1/s), 흔들리는 빠르기(rad/s), 끝내는 시각(초) */
+const LAND_SQUASH = 0.09;
+const LAND_DAMP = 5;
+const LAND_FREQ = 16;
+const LAND_SECONDS = 0.9;
+const LAND_WOBBLE = 0.03;
+
+/**
+ * 모션 파일(.vrma) 내용. 상태마다 하나와, 옆으로 끄는 동안 쓰는 걷기(`walk`). 파일이 없는
+ * 상태는 idle 모션을 쓰고, 그것도 없으면 코드로 만든 기본 포즈(쉬는 자세)로 선다. 어느
+ * 쪽이든 표정은 상태를 따른다. 걷기가 없으면 끄는 동안 몸만 기운다.
+ */
+export type MateMotions = Partial<Record<MateMood | "walk", ArrayBuffer>>;
 const EXPRESSIONS = ["happy", "sad", "surprised"] as const;
 type ExpressionName = (typeof EXPRESSIONS)[number];
 
@@ -156,6 +182,17 @@ function refineMaterials(root: THREE.Object3D, anisotropy: number) {
   });
 }
 
+/** 모션에서 골반이 앞뒤·좌우로 나아가는 빠르기(m/s). 제자리 모션이면 0 에 가깝다 */
+function hipsTravelSpeed(clip: THREE.AnimationClip, vrm: VRM): number {
+  const hips = vrm.humanoid?.getNormalizedBoneNode("hips");
+  if (!hips || !(clip.duration > 0)) return 0;
+  const track = clip.tracks.find((t) => t.name === `${hips.name}.position`);
+  if (!track || track.getValueSize() !== 3 || track.values.length < 6) return 0;
+  const v = track.values;
+  const last = v.length - 3;
+  return Math.hypot(v[last] - v[0], v[last + 2] - v[2]) / clip.duration;
+}
+
 /**
  * 모션의 골반 이동에서 앞뒤·좌우를 지우고 높이만 남긴다. 걸어 나오거나 다가오는
  * 모션도 제자리에서 움직이게 해서, 창 밖으로 나가 잘리지 않게 한다. 앉고 뛰는 높이
@@ -187,11 +224,22 @@ export class MateScene {
   private readonly camera: THREE.PerspectiveCamera;
   private readonly keyLight: THREE.DirectionalLight;
   private readonly skyLight: THREE.HemisphereLight;
+  /** 모델을 감싼 묶음. 끄는 동안의 기울기·돌기와 착지 눌림을 여기에 준다 */
+  private readonly rig = new THREE.Group();
   private vrm: VRM | null = null;
   /** 로드를 시작할 때마다 오른다. 읽고 돌아왔을 때 값이 다르면 그 로드는 밀려난 것이다 */
   private loadToken = 0;
   private mixer: THREE.AnimationMixer | null = null;
   private actions: Partial<Record<MateMood, THREE.AnimationAction>> = {};
+  /** 옆으로 끄는 동안 재생하는 걷기 모션과, 그 모션이 원래 걷는 빠르기(m/s) */
+  private walkAction: THREE.AnimationAction | null = null;
+  private walkSpeed = 1;
+  private gesture: MateGesture = GESTURE_REST;
+  /** 지금 기운 정도와 돌아간 각도. 목표(gesture)를 부드럽게 따라간다 */
+  private tiltNow = 0;
+  private turnNow = 0;
+  /** 마지막으로 착지한 시각(`time` 기준) */
+  private landedAt = -Infinity;
   /** 지금 재생 중인 모션. null 이면 기본 포즈가 뼈를 움직인다 */
   private playing: THREE.AnimationAction | null = null;
   /** 사라지는 중인 모션과 멈출 시각 */
@@ -244,7 +292,9 @@ export class MateScene {
     const sky = new THREE.HemisphereLight(SKY_LIGHT, GROUND_LIGHT, HEMI_INTENSITY);
     this.keyLight = key;
     this.skyLight = sky;
-    this.scene.add(key, sky, this.gazeTarget);
+    // 화면 기준으로 기울도록 돌기(y) 뒤에 기울기(z)를 곱한다
+    this.rig.rotation.order = "ZYX";
+    this.scene.add(key, sky, this.gazeTarget, this.rig);
   }
 
   /**
@@ -303,7 +353,7 @@ export class MateScene {
 
     this.unload();
     this.vrm = vrm;
-    this.scene.add(vrm.scene);
+    this.rig.add(vrm.scene);
     if (vrm.lookAt) {
       vrm.lookAt.target = this.gazeTarget;
       // 모션 파일의 시선 트랙이 붙을 자리. 없으면 클립을 만들 때마다 경고가 난다
@@ -316,7 +366,7 @@ export class MateScene {
 
     const mixer = new THREE.AnimationMixer(vrm.scene);
     this.mixer = mixer;
-    for (const mood of Object.keys(motions) as MateMood[]) {
+    for (const mood of Object.keys(motions) as (keyof MateMotions)[]) {
       const motion = motions[mood];
       if (!motion) continue;
       try {
@@ -326,8 +376,15 @@ export class MateScene {
         const animation = (parsed.userData.vrmAnimations as VRMAnimation[] | undefined)?.[0];
         if (!animation) throw new Error("no VRM animation inside");
         const clip = createVRMAnimationClip(animation, vrm);
+        if (mood === "walk") {
+          // 골반을 제자리에 묶기 전에, 원래 얼마나 빨리 걸어 나가는 모션인지 재 둔다
+          const travel = hipsTravelSpeed(clip, vrm);
+          this.walkSpeed = travel > 0.05 ? travel : this.legLength * WALK_SPEED_PER_LEG;
+        }
         pinHipsInPlace(clip, vrm);
-        this.actions[mood] = mixer.clipAction(clip);
+        const action = mixer.clipAction(clip);
+        if (mood === "walk") this.walkAction = action;
+        else this.actions[mood] = action;
       } catch (e) {
         // 한 파일이 잘못돼도 나머지와 기본 포즈로 계속 간다
         console.warn(`[mate] motion for "${mood}" failed to load:`, e);
@@ -378,6 +435,61 @@ export class MateScene {
     this.playMotion(MOTION_FADE);
   }
 
+  /** 끄는 동안의 몸짓. 걷기 모션이 있고 걷는 방향이 있으면 걷기로 넘어간다 */
+  setGesture(gesture: MateGesture) {
+    const wasWalking = this.walking();
+    this.gesture = gesture;
+    if (this.walking() !== wasWalking) this.playMotion(MOTION_FADE * 0.6);
+  }
+
+  /** 끌다 놓았다: 쿵 눌렸다가 휘청이며 선다 */
+  land() {
+    this.landedAt = this.time;
+  }
+
+  private walking(): boolean {
+    return this.walkAction !== null && this.gesture.walk !== 0;
+  }
+
+  /**
+   * 기울기·돌기·착지 눌림을 묶음에 준다. 기울기는 잡는 곳(가슴께)을, 눌림은 발을 축으로
+   * 한다. 점 x 가 `position + R·S·x` 로 가므로, 눌림 축 F 와 기울기 축 P 에 대해
+   * `position = P + R·(F − S·F − P)` 이면 둘 다 제자리에 남는다.
+   */
+  private applyRig(dt: number) {
+    const tiltGoal = this.walking() ? 0 : this.gesture.tilt;
+    this.tiltNow += (tiltGoal - this.tiltNow) * (1 - Math.exp(-dt * TILT_FOLLOW));
+    const turnGoal = this.walking() ? this.gesture.walk * WALK_TURN : 0;
+    this.turnNow += (turnGoal - this.turnNow) * (1 - Math.exp(-dt * TURN_FOLLOW));
+
+    // 착지: 0 에서 가장 눌리고, 늘었다 줄었다 하며 잦아든다
+    const t = this.time - this.landedAt;
+    const bounce = t >= 0 && t < LAND_SECONDS ? Math.exp(-LAND_DAMP * t) * Math.cos(LAND_FREQ * t) : 0;
+    const wobble = t >= 0 && t < LAND_SECONDS ? LAND_WOBBLE * Math.exp(-4 * t) * Math.sin(12 * t) : 0;
+    const sy = 1 - LAND_SQUASH * bounce;
+    const sxz = 1 + LAND_SQUASH * 0.5 * bounce;
+
+    // 화면에서 + 는 반시계. 오른쪽으로 끌리면(tilt > 0) 발이 왼쪽으로 처지게 시계 방향으로 돈다
+    this.rig.rotation.set(0, this.turnNow, -this.tiltNow * MAX_TILT + wobble);
+    this.rig.scale.set(sxz, sy, sxz);
+    const { minY, maxY, hipsY } = this.bounds;
+    const pivotY = hipsY + (maxY - hipsY) * 0.7;
+    this.rig.position
+      .set(0, minY - sy * minY - pivotY, 0)
+      .applyQuaternion(this.rig.quaternion)
+      .add(this.scratchVec.set(0, pivotY, 0));
+
+    if (this.walkAction) {
+      // 끄는 빠르기(창 높이/초)를 미터로 바꿔 걸음 빠르기를 맞춘다. 미끄러지듯 걷지 않게
+      const metersPerSecond = this.gesture.speed * this.view.visibleHeight;
+      this.walkAction.timeScale = THREE.MathUtils.clamp(
+        metersPerSecond / this.walkSpeed,
+        WALK_RATE_MIN,
+        WALK_RATE_MAX,
+      );
+    }
+  }
+
   /**
    * 지금 상태의 모션 파일이 이번 회차를 마칠 때까지 남은 시간(초). 다음 모션으로
    * 넘어가는 동안(MOTION_FADE) 끝부분이 겹쳐 보이도록 그만큼 일찍 끝난 것으로 친다.
@@ -396,7 +508,9 @@ export class MateScene {
    * idle 모션도 없으면 재생을 멈춰 기본 포즈에 넘긴다
    */
   private playMotion(fade: number) {
-    const next = this.actions[this.mood] ?? this.actions.idle ?? null;
+    const next = this.walking()
+      ? this.walkAction
+      : (this.actions[this.mood] ?? this.actions.idle ?? null);
     if (next === this.playing) return;
     if (this.playing) {
       this.playing.fadeOut(fade);
@@ -444,9 +558,10 @@ export class MateScene {
     this.mixer?.stopAllAction();
     this.mixer = null;
     this.actions = {};
+    this.walkAction = null;
     this.playing = null;
     this.retiring = [];
-    this.scene.remove(this.vrm.scene);
+    this.rig.remove(this.vrm.scene);
     VRMUtils.deepDispose(this.vrm.scene);
     this.vrm = null;
   }
@@ -464,6 +579,13 @@ export class MateScene {
    * 값에 맞추면 제자리 동작은 잘리지 않는다.
    */
   private measure(vrm: VRM) {
+    // 끄거나 착지하는 도중에 모델이 바뀌어도 기운 채로 재지 않게, 묶음을 잠깐 바로 세운다
+    const savedPosition = this.rig.position.clone();
+    const savedQuaternion = this.rig.quaternion.clone();
+    const savedScale = this.rig.scale.clone();
+    this.rig.position.set(0, 0, 0);
+    this.rig.quaternion.identity();
+    this.rig.scale.set(1, 1, 1);
     vrm.scene.updateMatrixWorld(true);
     const box = new THREE.Box3().setFromObject(vrm.scene);
     const hips = vrm.humanoid?.getNormalizedBoneNode("hips");
@@ -481,6 +603,9 @@ export class MateScene {
     this.legLength = foot
       ? this.bounds.hipsY - foot.getWorldPosition(this.scratchVec).y
       : (this.bounds.hipsY - box.min.y) * 0.9;
+    this.rig.position.copy(savedPosition);
+    this.rig.quaternion.copy(savedQuaternion);
+    this.rig.scale.copy(savedScale);
   }
 
   /**
@@ -645,6 +770,7 @@ export class MateScene {
         this.applyHipsLean(lean, blend);
       }
       this.applyExpression(dt);
+      this.applyRig(dt);
       this.vrm.update(dt);
     }
     this.supersampler.render(this.renderer, this.scene, this.camera);

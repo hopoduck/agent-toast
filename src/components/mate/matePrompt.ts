@@ -10,7 +10,10 @@ import type { SpriteKey } from "./mateSprites";
  * 영어로 쓰는 건 어느 모델에서나 지시를 가장 정확히 따르기 때문이다.
  */
 
-/** 무드마다 언제 나오는지와 기본 감정만. 소품과 포즈는 정하지 않는다 */
+/**
+ * 무드마다 언제 나오는지와 기본 감정만. 소품과 포즈는 정하지 않는다. `walk` 는 넣지 않는다:
+ * 걷는 옆모습 한 장은 끄는 동안 미끄러져 보여서, 움직이는 그림을 직접 만드는 사람 몫이다
+ */
 const MOODS = {
   idle: "relaxed, at rest",
   working: "at work, focused",
@@ -19,7 +22,7 @@ const MOODS = {
   error: "troubled because something went wrong",
   pet: "pleased at being petted",
   poke: "startled by a sudden poke",
-} satisfies Record<SpriteKey, string>;
+} satisfies Record<Exclude<SpriteKey, "walk">, string>;
 
 /** Windows 폴더 이름에 못 쓰는 문자와 제어 문자 */
 const INVALID_CHARS = /[\\/:*?"<>|\u0000-\u001f]/g;

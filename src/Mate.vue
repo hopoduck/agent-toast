@@ -24,10 +24,12 @@ import {
   type SpriteSet,
 } from "./components/mate/mateSprites";
 import {
+  GESTURE_REST,
   MATE_SCALE_MAX,
   MATE_SCALE_MIN,
   type MateAppearance,
   type MateFraming,
+  type MateGesture,
   type MateMood,
   type MateState,
   type UserMateCharacter,
@@ -57,7 +59,8 @@ const rendererRef = ref<MateRenderer | null>(null);
 
 const unlisteners: UnlistenFn[] = [];
 
-const MOODS: MateMood[] = ["idle", "working", "done", "ask", "error", "pet"];
+/** 3D 캐릭터 폴더에서 읽는 모션 파일: 상태마다 하나와 옆으로 끌 때의 걷기 */
+const MOTION_NAMES: (MateMood | "walk")[] = ["idle", "working", "done", "ask", "error", "pet", "walk"];
 
 /**
  * 새 알림에 반응: 평소 표정은 캐릭터에 가장 가까운(가장 오래된) 알림을 따르지만, 알림이
@@ -230,7 +233,7 @@ let loadSeq = 0;
 async function loadMotions(user: UserMateCharacter): Promise<MateMotions> {
   const motions: MateMotions = {};
   await Promise.all(
-    MOODS.filter((mood) => user.motions.includes(mood)).map(async (mood) => {
+    MOTION_NAMES.filter((mood) => user.motions.includes(mood)).map(async (mood) => {
       try {
         motions[mood] = await invoke<ArrayBuffer>("read_mate_motion", { id: user.id, mood });
       } catch (e) {
@@ -514,6 +517,63 @@ function onPointerMove(e: PointerEvent) {
   }
 }
 
+/**
+ * 끄는 동안의 몸짓. 창 끌기는 OS 의 창 이동이라 그동안 웹뷰에 마우스 이벤트가 오지 않는다.
+ * 그래서 Rust 폴러가 창이 움직인 속도를 `mate-drag` 로 보내고(창 높이/초), 버튼을 놓으면
+ * null 을 보낸다.
+ * - 걷는 그림(walk.webp)이나 모션(walk.vrma)이 있으면 옆으로 끄는 동안 그쪽으로 걷는다.
+ *   위아래로 끌거나 천천히 끌면 걷지 않는다.
+ * - 걷지 않는 동안은 끌려가는 쪽 반대로 발이 처지게 기운다. 멈춰 잡고 있으면 바로 선다.
+ * - 놓으면 쿵 착지한다.
+ */
+/** 이 빠르기(창 높이/초)를 넘으면 걷기 시작하고, 걷는 중에는 STOP 아래로 떨어져야 멈춘다 */
+const WALK_START = 0.6;
+const WALK_STOP = 0.25;
+/** 폴러 한 틱이 비어 속도가 0 으로 튀어도 걸음이 끊기지 않게 이만큼 기다렸다 멈춘다 */
+const WALK_STOP_MS = 250;
+/** 이 빠르기에서 가장 많이 기운다 */
+const TILT_FULL_SPEED = 3;
+const gesture = ref<MateGesture>(GESTURE_REST);
+/** 착지 횟수. 오를 때마다 쿵 하고 내려앉는 반응을 한 번 보인다 */
+const lands = ref(0);
+let walkStopTimer: number | undefined;
+
+/** 지금 캐릭터에 걷는 그림이나 모션이 있다 */
+const canWalk = computed(() =>
+  model.value ? Boolean(model.value.motions.walk) : Boolean(sprites.value.walk),
+);
+
+function onDrag(v: { vx: number; vy: number } | null) {
+  if (!v) {
+    window.clearTimeout(walkStopTimer);
+    walkStopTimer = undefined;
+    gesture.value = GESTURE_REST;
+    lands.value++;
+    return;
+  }
+  const speed = Math.abs(v.vx);
+  const dir = Math.sign(v.vx) as -1 | 0 | 1;
+  const current = gesture.value.walk;
+  const starts = canWalk.value && speed >= WALK_START && speed >= Math.abs(v.vy);
+  const keeps = current !== 0 && dir === current && speed >= WALK_STOP;
+  if (starts || keeps) {
+    window.clearTimeout(walkStopTimer);
+    walkStopTimer = undefined;
+    gesture.value = { tilt: 0, walk: starts ? dir : current, speed };
+    return;
+  }
+  const tilt = Math.max(-1, Math.min(1, v.vx / TILT_FULL_SPEED));
+  if (current === 0) {
+    gesture.value = { tilt, walk: 0, speed: 0 };
+    return;
+  }
+  // 걷던 중 느려졌다. 잠깐 기다려 보고 그래도 느리면 멈춰 선다
+  walkStopTimer ??= window.setTimeout(() => {
+    walkStopTimer = undefined;
+    gesture.value = { tilt: 0, walk: 0, speed: 0 };
+  }, WALK_STOP_MS);
+}
+
 /** 클릭 횟수. 오를 때마다 캐릭터가 콕 찔린 반응을 한 번 보인다 */
 const pokes = ref(0);
 
@@ -552,6 +612,7 @@ onMounted(async () => {
     await listen<{ character: string; brightness: number }>("mate-brightness", (e) => {
       if (e.payload.character === character.value) brightness.value = e.payload.brightness;
     }),
+    await listen<{ vx: number; vy: number } | null>("mate-drag", (e) => onDrag(e.payload)),
   );
   // 창 크기가 바뀌면 클릭 영역 격자도 다시 잰다
   window.addEventListener("resize", onResize);
@@ -573,6 +634,7 @@ onUnmounted(() => {
   for (const unlisten of unlisteners) unlisten();
   window.clearTimeout(petTimer);
   window.clearTimeout(reactionTimer);
+  window.clearTimeout(walkStopTimer);
 });
 </script>
 
@@ -598,6 +660,8 @@ onUnmounted(() => {
       :framing="framing"
       :poke="pokes"
       :brightness="brightness"
+      :gesture="gesture"
+      :land="lands"
       @change="reportHitMask"
       @error="onModelError"
       @layout="onLayout"
@@ -609,6 +673,8 @@ onUnmounted(() => {
       :character="character"
       :sprites="sprites"
       :poke="pokes"
+      :gesture="gesture"
+      :land="lands"
       @change="reportHitMask"
     />
   </div>

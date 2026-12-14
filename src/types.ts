@@ -79,6 +79,21 @@ export interface HookConfig {
  */
 export type MateMood = "idle" | "working" | "done" | "ask" | "error" | "pet";
 
+/**
+ * 끄는 동안의 몸짓. Rust 가 보내는 끄는 속도로 Mate.vue 가 정하고 두 그림(2D, 3D)이 따른다.
+ * 그림은 값이 바뀔 때 부드럽게 따라가므로 여기 값은 목표다.
+ */
+export interface MateGesture {
+  /** 끌려가며 기우는 정도, -1..1. + 는 오른쪽으로 끌려 발이 왼쪽으로 처진다 */
+  tilt: number;
+  /** 걷는 방향(1 오른쪽, -1 왼쪽). 0 이면 걷지 않는다 */
+  walk: -1 | 0 | 1;
+  /** 끄는 빠르기(창 높이/초). 3D 는 걸음 빠르기를 여기에 맞춘다 */
+  speed: number;
+}
+
+export const GESTURE_REST: MateGesture = { tilt: 0, walk: 0, speed: 0 };
+
 /** 내장 2D 메이트 캐릭터. `src/assets/mate/<이름>/` 폴더와 Rust `MATE_CHARACTERS` 와 맞춘다 */
 export const BUILTIN_MATE_CHARACTERS = ["toast"] as const;
 

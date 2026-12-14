@@ -340,6 +340,70 @@ fn cursor_offset(rect: (i32, i32, i32, i32), cursor: (i32, i32)) -> CursorOffset
     }
 }
 
+/// How fast the window is being dragged, in window heights per second, +x
+/// right and +y down. Sent to the frontend as `mate-drag`, which plays the
+/// drag gestures from it; `null` there means the button was released.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+struct DragVelocity {
+    vx: f64,
+    vy: f64,
+}
+
+/// Tells a drag of the window apart from the app's own moves and measures it.
+/// The page cannot: the drag is the OS move loop (`startDragging`), which
+/// keeps every pointer event from the webview until the button goes up.
+#[derive(Default)]
+struct DragTracker {
+    active: bool,
+    last: Option<DragVelocity>,
+}
+
+impl DragTracker {
+    /// One poll tick. `step` is how far the window moved since the previous
+    /// tick (physical pixels) over `dt` seconds. A drag starts with a move
+    /// while the left button is down and ends when it is released;
+    /// `Some(None)` reports that end. A resize is not a drag: its position
+    /// change keeps the feet in place (`resized_position`). Velocities are
+    /// reported only when they change, so a held but still character sends
+    /// one zero and then nothing.
+    fn tick(
+        &mut self,
+        left_down: bool,
+        step: (i32, i32),
+        resized: bool,
+        height: i32,
+        dt: f64,
+    ) -> Option<Option<DragVelocity>> {
+        if !left_down {
+            if !self.active {
+                return None;
+            }
+            *self = Self::default();
+            return Some(None);
+        }
+        if !self.active {
+            if step == (0, 0) || resized {
+                return None;
+            }
+            self.active = true;
+        }
+        let per_second = f64::from(height.max(1)) * dt.max(0.01);
+        let v = if resized {
+            DragVelocity { vx: 0.0, vy: 0.0 }
+        } else {
+            DragVelocity {
+                vx: f64::from(step.0) / per_second,
+                vy: f64::from(step.1) / per_second,
+            }
+        };
+        if self.last == Some(v) {
+            return None;
+        }
+        self.last = Some(v);
+        Some(Some(v))
+    }
+}
+
 #[tauri::command]
 pub fn set_mate_tracks_cursor(enabled: bool) {
     RUNTIME.lock().unwrap().tracks_cursor = enabled;
@@ -949,12 +1013,17 @@ fn spawn_poller(app: AppHandle, hwnd: isize, generation: u64, opened_at: (i32, i
         let mut moved: Option<((i32, i32), Instant)> = None;
         let mut was_left_down = false;
         let mut last_cover: Option<String> = None;
+        let mut drag = DragTracker::default();
+        let mut last_tick = Instant::now();
 
         loop {
             std::thread::sleep(POLL_INTERVAL);
             let Some(rect) = win32::window_rect(hwnd) else {
                 break;
             };
+            let now = Instant::now();
+            let dt = now.duration_since(last_tick).as_secs_f64();
+            last_tick = now;
             let cursor = win32::cursor_pos();
             let (over, tracks_cursor, head_gap, feet_gap) = {
                 let rt = RUNTIME.lock().unwrap();
@@ -1035,11 +1104,15 @@ fn spawn_poller(app: AppHandle, hwnd: isize, generation: u64, opened_at: (i32, i
             // A resize moves the head too, so the stack follows size changes as well.
             let pos = (rect.0, rect.1);
             let size = (rect.2, rect.3);
+            let left_down = win32::left_button_down();
+            let step = (pos.0 - last_rect.0 .0, pos.1 - last_rect.0 .1);
+            if let Some(v) = drag.tick(left_down, step, size != last_rect.1, size.1, dt) {
+                let _ = app.emit_to(LABEL, "mate-drag", v);
+            }
             if (pos, size) != last_rect {
                 last_rect = (pos, size);
                 restack_toasts(&app);
             }
-            let left_down = win32::left_button_down();
             // A quick flick can release the button before the drag the page
             // asked for starts, and tao then ignores every later drag request
             // (`end_os_drag`). Clear that on every release, not only after a
@@ -1231,6 +1304,36 @@ mod tests {
         );
         // A degenerate window must not divide by zero.
         assert!(cursor_offset((0, 0, 0, 0), (10, 10)).x.is_finite());
+    }
+
+    #[test]
+    fn drag_starts_on_a_move_with_the_button_down_and_ends_on_release() {
+        let mut drag = DragTracker::default();
+        // Moves without the button (the app snapping it to the floor) are no drag.
+        assert_eq!(drag.tick(false, (5, 0), false, 300, 0.04), None);
+        // Button down over a still window: nothing yet.
+        assert_eq!(drag.tick(true, (0, 0), false, 300, 0.04), None);
+        // 12px right in 40ms on a 300px window: 1 window height per second.
+        let v = drag
+            .tick(true, (12, -6), false, 300, 0.04)
+            .flatten()
+            .unwrap();
+        assert!((v.vx - 1.0).abs() < 1e-9 && (v.vy + 0.5).abs() < 1e-9);
+        // Held still: one zero, then quiet.
+        assert_eq!(
+            drag.tick(true, (0, 0), false, 300, 0.04),
+            Some(Some(DragVelocity { vx: 0.0, vy: 0.0 }))
+        );
+        assert_eq!(drag.tick(true, (0, 0), false, 300, 0.04), None);
+        assert_eq!(drag.tick(false, (0, 0), false, 300, 0.04), Some(None));
+        assert_eq!(drag.tick(false, (0, 0), false, 300, 0.04), None);
+    }
+
+    #[test]
+    fn a_resize_under_the_button_is_not_a_drag() {
+        let mut drag = DragTracker::default();
+        assert_eq!(drag.tick(true, (0, -40), true, 340, 0.04), None);
+        assert_eq!(drag.tick(false, (0, 0), false, 340, 0.04), None);
     }
 
     #[test]

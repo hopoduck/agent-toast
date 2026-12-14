@@ -1,8 +1,11 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { MateMood, UserMateCharacter } from "../../types";
 
-/** 상태 그림 말고 반응용 그림도 있다. `poke` 는 클릭했을 때 잠깐 보여준다 */
-export type SpriteKey = MateMood | "poke";
+/**
+ * 상태 그림 말고 반응용 그림도 있다. `poke` 는 클릭했을 때 잠깐 보여주고, `walk` 는 옆으로
+ * 끄는 동안 보여준다(오른쪽을 보는 그림, 왼쪽으로 끌면 뒤집는다)
+ */
+export type SpriteKey = MateMood | "poke" | "walk";
 
 /** 상태 → 그림 URL. 상태 하나에 그림 하나이고, 움직이는 webp/gif 는 그대로 재생된다 */
 export type SpriteSet = Partial<Record<SpriteKey, string>>;
@@ -15,7 +18,16 @@ export type SpriteSet = Partial<Record<SpriteKey, string>>;
  */
 export const SPRITE_PAD = { top: 0.08, side: 0.04 };
 
-const SPRITE_KEYS: SpriteKey[] = ["idle", "working", "done", "ask", "error", "pet", "poke"];
+const SPRITE_KEYS: SpriteKey[] = [
+  "idle",
+  "working",
+  "done",
+  "ask",
+  "error",
+  "pet",
+  "poke",
+  "walk",
+];
 
 /**
  * 내장 캐릭터 → 상태 → 그림. `assets/mate/<캐릭터>/<상태>.webp` 를 모은다.

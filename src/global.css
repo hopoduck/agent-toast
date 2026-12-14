@@ -137,6 +137,28 @@
       transform: scale(1.02, 0.98);
     }
   }
+
+  /* 끌다 놓았을 때: 발을 붙인 채 쿵 눌렸다가 좌우로 살짝 휘청이며 선다 (MateSprite.vue).
+     가로로 퍼지는 정도는 SPRITE_PAD 에 맞춰 클릭 반응과 같고, 기울기는 pet 처럼 발이 축이라 작게 잡았다 */
+  --animate-mate-land: mate-land 0.55s ease-out;
+  @keyframes mate-land {
+    0%,
+    100% {
+      transform: scale(1, 1) rotate(0deg);
+    }
+    18% {
+      transform: scale(1.08, 0.85) rotate(0deg);
+    }
+    45% {
+      transform: scale(0.97, 1.04) rotate(-1.5deg);
+    }
+    70% {
+      transform: scale(1.01, 0.99) rotate(1deg);
+    }
+    88% {
+      transform: scale(1, 1) rotate(-0.4deg);
+    }
+  }
 }
 
 :root {

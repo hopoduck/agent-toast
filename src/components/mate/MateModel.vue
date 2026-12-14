@@ -1,13 +1,13 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref, watch } from "vue";
-import type { MateFraming, MateMood } from "../../types";
+import type { MateFraming, MateGesture, MateMood } from "../../types";
 import { type MateLayout, type MateMotions, MateScene } from "./mateScene";
 
 /** 한 번에 같이 바뀌는 묶음: 모델과 그 모델에 입힐 모션들 */
 export interface MateModelSource {
   /** VRM 파일 내용 */
   data: ArrayBuffer;
-  /** 상태별 모션 파일(.vrma) 내용. 없는 상태는 기본 포즈 */
+  /** 모션 파일(.vrma) 내용: 상태별과 걷기. 없는 상태는 기본 포즈 */
   motions: MateMotions;
 }
 
@@ -21,6 +21,10 @@ const props = defineProps<{
   poke: number;
   /** 밝기(1 = 기본). 조명 세기로 적용한다 */
   brightness?: number;
+  /** 끄는 동안의 몸짓 */
+  gesture?: MateGesture;
+  /** 끌다 놓을 때마다 1씩 오른다. 바뀌면 착지 반응을 한 번 보여준다 */
+  land?: number;
 }>();
 
 const emit = defineEmits<{
@@ -97,6 +101,14 @@ watch(
 watch(
   () => props.poke,
   () => scene?.poke(),
+);
+watch(
+  () => props.gesture,
+  (gesture) => gesture && scene?.setGesture(gesture),
+);
+watch(
+  () => props.land,
+  () => scene?.land(),
 );
 watch(
   () => props.cursor,

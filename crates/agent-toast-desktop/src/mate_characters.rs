@@ -30,15 +30,18 @@ use std::time::UNIX_EPOCH;
 pub(crate) const USER_PREFIX: &str = "user:";
 
 /// Images a 2D character may provide. `idle` is required, the rest fall back
-/// to it (`poke` falls back to the squash effect alone).
-pub(crate) const SPRITE_STATES: [&str; 7] =
-    ["idle", "working", "done", "ask", "error", "pet", "poke"];
+/// to it (`poke` falls back to the squash effect alone, `walk`, shown while
+/// the character is dragged sideways, to the tilt alone).
+pub(crate) const SPRITE_STATES: [&str; 8] = [
+    "idle", "working", "done", "ask", "error", "pet", "poke", "walk",
+];
 
 /// Accepted image formats, in the order one is picked when a state has several.
 pub(crate) const SPRITE_EXTS: [&str; 3] = ["webp", "png", "gif"];
 
-/// Moods a 3D character folder may hold a motion file for (`<mood>.vrma`).
-const MOTION_MOODS: [&str; 6] = ["idle", "working", "done", "ask", "error", "pet"];
+/// Motion files a 3D character folder may hold (`<name>.vrma`): one per mood,
+/// plus `walk`, played while the character is dragged sideways.
+const MOTION_MOODS: [&str; 7] = ["idle", "working", "done", "ask", "error", "pet", "walk"];
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
