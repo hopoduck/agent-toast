@@ -187,7 +187,11 @@
     "framing_upper": "Upper",
     "section_appearance": "Appearance",
     "scale": "Size",
-    "scale_desc": "Ctrl+wheel over the character changes it too"
+    "scale_desc": "Ctrl+wheel over the character changes it too",
+    "opacity": "Opacity",
+    "opacity_desc": "Turns solid when the cursor is over it",
+    "brightness": "Brightness",
+    "brightness_desc": "Applies to the selected character and is remembered for each one"
   },
   "hooks": {
     "desc": "The same notification settings apply to every agent you turn on.",

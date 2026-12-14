@@ -89,6 +89,11 @@ export type MateFraming = "full" | "upper";
 export const MATE_SCALE_MIN = 0.5;
 export const MATE_SCALE_MAX = 2;
 
+/** 메이트 투명도 하한과 캐릭터 밝기 범위. Rust `MATE_OPACITY_MIN`, `MATE_BRIGHTNESS_*` 와 같다 */
+export const MATE_OPACITY_MIN = 0.2;
+export const MATE_BRIGHTNESS_MIN = 0.6;
+export const MATE_BRIGHTNESS_MAX = 1.5;
+
 /** 메이트의 겉모습 설정. Rust `get_mate_appearance` 가 돌려준다 */
 export interface MateAppearance {
   /** 내장 캐릭터 이름 또는 사용자 캐릭터 `user:<이름>` */

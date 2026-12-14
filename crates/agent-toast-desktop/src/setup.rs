@@ -1841,6 +1841,85 @@ pub fn write_mate_scale(scale: f64) -> Result<(), String> {
     write_agent_toast_value("mate_scale", Value::from(sane_mate_scale(scale)))
 }
 
+/// 메이트 투명도 범위. 1.0 = 불투명. 너무 옅으면 캐릭터를 잃어버리니 0.2 아래로는 내리지 않는다
+pub const MATE_OPACITY_MIN: f64 = 0.2;
+
+/// 투명도를 범위 안으로 넣고 5% 단위로 맞춘다. 이상한 값은 불투명
+pub fn sane_mate_opacity(value: f64) -> f64 {
+    if !value.is_finite() {
+        return 1.0;
+    }
+    ((value * 20.0).round() / 20.0).clamp(MATE_OPACITY_MIN, 1.0)
+}
+
+fn read_mate_opacity_from_json(content: &str) -> f64 {
+    serde_json::from_str::<Value>(content)
+        .ok()
+        .and_then(|root| root["agent_toast"]["mate_opacity"].as_f64())
+        .map_or(1.0, sane_mate_opacity)
+}
+
+/// 메이트 투명도. 크기처럼 바로 저장되므로 `HookConfig` 에 없다
+pub fn read_mate_opacity() -> f64 {
+    std::fs::read_to_string(settings_path())
+        .map_or(1.0, |content| read_mate_opacity_from_json(&content))
+}
+
+pub fn write_mate_opacity(opacity: f64) -> Result<(), String> {
+    write_agent_toast_value("mate_opacity", Value::from(sane_mate_opacity(opacity)))
+}
+
+/// 캐릭터 밝기 범위. 모델마다 재질이 달라 어떤 모델은 어둡게, 어떤 모델은 하얗게 뜬다
+pub const MATE_BRIGHTNESS_MIN: f64 = 0.6;
+pub const MATE_BRIGHTNESS_MAX: f64 = 1.5;
+
+/// 밝기를 범위 안으로 넣고 5% 단위로 맞춘다. 이상한 값은 원래 밝기
+pub fn sane_mate_brightness(value: f64) -> f64 {
+    if !value.is_finite() {
+        return 1.0;
+    }
+    ((value * 20.0).round() / 20.0).clamp(MATE_BRIGHTNESS_MIN, MATE_BRIGHTNESS_MAX)
+}
+
+fn read_mate_brightness_from_json(content: &str, character: &str) -> f64 {
+    serde_json::from_str::<Value>(content)
+        .ok()
+        .and_then(|root| root["agent_toast"]["mate_brightness"][character].as_f64())
+        .map_or(1.0, sane_mate_brightness)
+}
+
+/// 캐릭터 밝기는 캐릭터마다 따로 기억한다(`mate_brightness` 의 캐릭터 id → 배율). 없으면 1.0
+pub fn read_mate_brightness(character: &str) -> f64 {
+    std::fs::read_to_string(settings_path()).map_or(1.0, |content| {
+        read_mate_brightness_from_json(&content, character)
+    })
+}
+
+/// `mate_brightness` 에서 이 캐릭터 값만 바꾼다. 원래 밝기(1.0)로 돌리면 항목을 지운다
+fn set_mate_brightness_in_json(content: &str, character: &str, brightness: f64) -> String {
+    let mut map = serde_json::from_str::<Value>(content)
+        .ok()
+        .and_then(|root| root["agent_toast"]["mate_brightness"].as_object().cloned())
+        .unwrap_or_default();
+    let brightness = sane_mate_brightness(brightness);
+    if brightness == 1.0 {
+        map.remove(character);
+    } else {
+        map.insert(character.to_string(), Value::from(brightness));
+    }
+    set_agent_toast_value_in_json(content, "mate_brightness", Value::Object(map))
+}
+
+pub fn write_mate_brightness(character: &str, brightness: f64) -> Result<(), String> {
+    let path = settings_path();
+    let content = std::fs::read_to_string(&path).unwrap_or_default();
+    let updated = set_mate_brightness_in_json(&content, character, brightness);
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    std::fs::write(&path, updated).map_err(|e| e.to_string())
+}
+
 /// 사용자가 옮겨 둔 메이트 창 위치. 한 번도 옮기지 않았으면 `None`.
 pub fn read_mate_position() -> Option<(i32, i32)> {
     let content = std::fs::read_to_string(settings_path()).ok()?;
@@ -2340,6 +2419,37 @@ mod tests {
         let v: Value = serde_json::from_str(&updated).unwrap();
         assert_eq!(v["agent_toast"]["locale"], "ko");
         assert!(v["hooks"]["Stop"].is_array());
+    }
+
+    // ── mate_opacity / mate_brightness tests ──
+
+    #[test]
+    fn mate_opacity_defaults_to_opaque_and_never_vanishes() {
+        assert_eq!(read_mate_opacity_from_json("{}"), 1.0);
+        assert_eq!(
+            read_mate_opacity_from_json(r#"{"agent_toast":{"mate_opacity":0.6}}"#),
+            0.6
+        );
+        assert_eq!(sane_mate_opacity(0.0), MATE_OPACITY_MIN);
+        assert_eq!(sane_mate_opacity(3.0), 1.0);
+        assert_eq!(sane_mate_opacity(f64::NAN), 1.0);
+    }
+
+    #[test]
+    fn mate_brightness_is_kept_per_character() {
+        let content = r#"{"agent_toast":{"locale":"ko"},"hooks":{}}"#;
+        let a = set_mate_brightness_in_json(content, "user:A", 1.3);
+        let ab = set_mate_brightness_in_json(&a, "user:B", 0.7);
+        assert_eq!(read_mate_brightness_from_json(&ab, "user:A"), 1.3);
+        assert_eq!(read_mate_brightness_from_json(&ab, "user:B"), 0.7);
+        assert_eq!(read_mate_brightness_from_json(&ab, "toast"), 1.0);
+        // Back to 1.0 drops the entry instead of storing the default.
+        let reset = set_mate_brightness_in_json(&ab, "user:A", 1.0);
+        let v: Value = serde_json::from_str(&reset).unwrap();
+        assert!(v["agent_toast"]["mate_brightness"].get("user:A").is_none());
+        assert_eq!(v["agent_toast"]["locale"], "ko");
+        assert!(v["hooks"].is_object());
+        assert_eq!(sane_mate_brightness(9.0), MATE_BRIGHTNESS_MAX);
     }
 
     // ── mate_scale tests ──

@@ -19,6 +19,8 @@ const props = defineProps<{
   framing: MateFraming;
   /** 클릭할 때마다 1씩 오른다. 바뀌면 콕 찔린 반응을 한 번 보여준다 */
   poke: number;
+  /** 밝기(1 = 기본). 조명 세기로 적용한다 */
+  brightness?: number;
 }>();
 
 const emit = defineEmits<{
@@ -68,6 +70,7 @@ onMounted(async () => {
   resizeObserver.observe(canvas);
   scene.setMood(props.mood);
   scene.setFraming(props.framing);
+  scene.setBrightness(props.brightness ?? 1);
   scene.onFrame = () => {
     if (!loaded.value) return;
     const now = performance.now();
@@ -86,6 +89,10 @@ watch(
 watch(
   () => props.source,
   (source) => void load(source),
+);
+watch(
+  () => props.brightness,
+  (brightness) => scene?.setBrightness(brightness ?? 1),
 );
 watch(
   () => props.poke,

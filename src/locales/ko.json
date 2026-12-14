@@ -187,7 +187,11 @@
     "framing_upper": "상반신",
     "section_appearance": "모양",
     "scale": "크기",
-    "scale_desc": "캐릭터 위에서 Ctrl+휠로도 바꿀 수 있습니다"
+    "scale_desc": "캐릭터 위에서 Ctrl+휠로도 바꿀 수 있습니다",
+    "opacity": "투명도",
+    "opacity_desc": "마우스를 올리면 또렷해집니다",
+    "brightness": "밝기",
+    "brightness_desc": "고른 캐릭터에만 적용되고 캐릭터마다 따로 기억합니다"
   },
   "hooks": {
     "desc": "켜 둔 에이전트에 같은 알림 설정을 적용합니다.",

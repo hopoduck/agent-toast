@@ -20,6 +20,7 @@ import {
   onUnmounted,
   ref,
   shallowReactive,
+  watch,
 } from "vue";
 import { useI18n } from "vue-i18n";
 import { toast } from "vue-sonner";
@@ -29,6 +30,9 @@ import type { MateModelSource } from "./mate/MateModel.vue";
 import { BUILTIN_SPRITES, loadUserSprite } from "./mate/mateSprites";
 import {
   BUILTIN_MATE_CHARACTERS,
+  MATE_BRIGHTNESS_MAX,
+  MATE_BRIGHTNESS_MIN,
+  MATE_OPACITY_MIN,
   MATE_SCALE_MAX,
   MATE_SCALE_MIN,
   type HookConfig,
@@ -235,6 +239,34 @@ async function onScaleInput(value: number[] | undefined) {
   scale.value = await invoke<number>("set_mate_scale", { scale: percent / 100 });
 }
 
+/** 투명도. 바로 적용·저장된다 */
+const opacity = ref(1);
+
+async function onOpacityInput(value: number[] | undefined) {
+  const percent = value?.[0];
+  if (percent === undefined) return;
+  opacity.value = await invoke<number>("set_mate_opacity", { opacity: percent / 100 });
+}
+
+/** 고른 캐릭터의 밝기. 캐릭터마다 따로 저장된다 */
+const brightness = ref(1);
+
+async function loadBrightness(id: string) {
+  const value = await invoke<number>("get_mate_brightness", { character: id });
+  if (selectedId.value === id) brightness.value = value;
+}
+
+watch(selectedId, (id) => void loadBrightness(id));
+
+async function onBrightnessInput(value: number[] | undefined) {
+  const percent = value?.[0];
+  if (percent === undefined) return;
+  brightness.value = await invoke<number>("set_mate_brightness", {
+    character: selectedId.value,
+    brightness: percent / 100,
+  });
+}
+
 const toggling = ref(false);
 
 /**
@@ -255,21 +287,29 @@ async function onToggleEnabled(enabled: boolean) {
   }
 }
 
-let unlistenScale: UnlistenFn | undefined;
+const unlisteners: UnlistenFn[] = [];
 
 onMounted(async () => {
-  // 캐릭터 위에서 Ctrl+휠로 바꾼 크기도 슬라이더에 반영한다
-  unlistenScale = await listen<number>("mate-scale", (e) => {
-    scale.value = e.payload;
-  });
+  unlisteners.push(
+    // 캐릭터 위에서 Ctrl+휠로 바꾼 크기도 슬라이더에 반영한다
+    await listen<number>("mate-scale", (e) => {
+      scale.value = e.payload;
+    }),
+    // 캐릭터의 오른쪽 클릭 메뉴로 껐다. 훅 탭 저장 버튼이 옛 값으로 다시 켜지 않게 따라간다
+    await listen<boolean>("mate-enabled", (e) => {
+      config.value.mate_enabled = e.payload;
+    }),
+  );
   scale.value = await invoke<number>("get_mate_scale");
+  opacity.value = await invoke<number>("get_mate_opacity");
   appearance.value = await invoke<MateAppearance>("get_mate_appearance");
   await refresh();
+  void loadBrightness(selectedId.value);
   pollTimer = window.setInterval(() => void refresh(), POLL_MS);
 });
 
 onUnmounted(() => {
-  unlistenScale?.();
+  for (const unlisten of unlisteners) unlisten();
   window.clearInterval(pollTimer);
   for (const { url } of images.values()) URL.revokeObjectURL(url);
 });
@@ -438,6 +478,46 @@ onUnmounted(() => {
               />
               <span class="w-10 text-right text-xs tabular-nums text-muted-foreground">
                 {{ Math.round(scale * 100) }}%
+              </span>
+            </div>
+          </div>
+          <div class="flex items-center justify-between bg-card px-3.5 py-2.5 gap-3 hover:bg-muted/20 transition-colors duration-100">
+            <div class="flex flex-col gap-0.5">
+              <span class="text-sm font-medium text-foreground">{{ t("mate.opacity") }}</span>
+              <span class="text-[11px] text-muted-foreground leading-tight">{{ t("mate.opacity_desc") }}</span>
+            </div>
+            <div class="flex items-center gap-2 shrink-0">
+              <Slider
+                class="w-[120px] cursor-pointer"
+                :min="MATE_OPACITY_MIN * 100"
+                :max="100"
+                :step="5"
+                :model-value="[Math.round(opacity * 100)]"
+                :aria-label="t('mate.opacity')"
+                @update:model-value="onOpacityInput"
+              />
+              <span class="w-10 text-right text-xs tabular-nums text-muted-foreground">
+                {{ Math.round(opacity * 100) }}%
+              </span>
+            </div>
+          </div>
+          <div class="flex items-center justify-between bg-card px-3.5 py-2.5 gap-3 hover:bg-muted/20 transition-colors duration-100">
+            <div class="flex flex-col gap-0.5">
+              <span class="text-sm font-medium text-foreground">{{ t("mate.brightness") }}</span>
+              <span class="text-[11px] text-muted-foreground leading-tight">{{ t("mate.brightness_desc") }}</span>
+            </div>
+            <div class="flex items-center gap-2 shrink-0">
+              <Slider
+                class="w-[120px] cursor-pointer"
+                :min="MATE_BRIGHTNESS_MIN * 100"
+                :max="MATE_BRIGHTNESS_MAX * 100"
+                :step="5"
+                :model-value="[Math.round(brightness * 100)]"
+                :aria-label="t('mate.brightness')"
+                @update:model-value="onBrightnessInput"
+              />
+              <span class="w-10 text-right text-xs tabular-nums text-muted-foreground">
+                {{ Math.round(brightness * 100) }}%
               </span>
             </div>
           </div>

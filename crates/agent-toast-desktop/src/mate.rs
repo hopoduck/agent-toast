@@ -21,6 +21,7 @@ use once_cell::sync::Lazy;
 use serde::Serialize;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
+use tauri::menu::MenuBuilder;
 use tauri::window::Color;
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 
@@ -506,6 +507,110 @@ pub fn set_mate_scale(app: AppHandle, scale: f64) -> f64 {
     scale
 }
 
+#[tauri::command]
+pub fn get_mate_opacity() -> f64 {
+    setup::read_mate_opacity()
+}
+
+/// How see-through the character is while the cursor is away from it (it
+/// turns opaque under the cursor, see `mate-hover`). Applied and saved at
+/// once like the scale, and told to every window (`mate-opacity`).
+#[tauri::command]
+pub fn set_mate_opacity(app: AppHandle, opacity: f64) -> f64 {
+    let opacity = setup::sane_mate_opacity(opacity);
+    if let Err(e) = setup::write_mate_opacity(opacity) {
+        log::warn!("[MATE] failed to save opacity: {e}");
+    }
+    let _ = app.emit("mate-opacity", opacity);
+    opacity
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct BrightnessChange {
+    character: String,
+    brightness: f64,
+}
+
+#[tauri::command]
+pub fn get_mate_brightness(character: String) -> f64 {
+    setup::read_mate_brightness(&character)
+}
+
+/// Brightness of one character, remembered per character: models light up
+/// very differently under the same lights. Applied and saved at once, and
+/// told to every window (`mate-brightness`) with the character it is for.
+#[tauri::command]
+pub fn set_mate_brightness(app: AppHandle, character: String, brightness: f64) -> f64 {
+    let brightness = setup::sane_mate_brightness(brightness);
+    if let Err(e) = setup::write_mate_brightness(&character, brightness) {
+        log::warn!("[MATE] failed to save brightness: {e}");
+    }
+    let _ = app.emit(
+        "mate-brightness",
+        BrightnessChange {
+            character,
+            brightness,
+        },
+    );
+    brightness
+}
+
+/// Menu ids of the character's right-click menu. Prefixed so the tray's
+/// handler, which sees every menu event too, never mistakes them for its own.
+const MENU_SETTINGS: &str = "mate-menu-settings";
+const MENU_TURN_OFF: &str = "mate-menu-turn-off";
+const MENU_QUIT: &str = "mate-menu-quit";
+
+/// (settings, turn the mate off, quit)
+fn menu_labels(locale: &str) -> (&'static str, &'static str, &'static str) {
+    match locale {
+        "en" => ("Settings", "Turn Off Mate", "Quit"),
+        _ => ("설정", "메이트 끄기", "종료"),
+    }
+}
+
+/// Right-click on the character: a native menu, since the window is barely
+/// bigger than the character and a page menu would be cut off at its edges.
+#[tauri::command]
+pub fn show_mate_menu(app: AppHandle) -> Result<(), String> {
+    let win = app
+        .get_webview_window(LABEL)
+        .ok_or("the mate window is closed")?;
+    let (settings, turn_off, quit) = menu_labels(&setup::read_locale());
+    let menu = MenuBuilder::new(&app)
+        .text(MENU_SETTINGS, settings)
+        .text(MENU_TURN_OFF, turn_off)
+        .separator()
+        .text(MENU_QUIT, quit)
+        .build()
+        .map_err(|e| e.to_string())?;
+    win.popup_menu(&menu).map_err(|e| e.to_string())
+}
+
+/// Every menu event of the app passes through here; only the mate menu's are handled.
+pub fn on_menu_event(app: &AppHandle, id: &str) {
+    match id {
+        MENU_SETTINGS => crate::open_setup_window_with_tab(app, Some("mate")),
+        MENU_TURN_OFF => turn_off(app),
+        MENU_QUIT => app.exit(0),
+        _ => {}
+    }
+}
+
+/// Same as the settings switch: the hooks are saved again with the mate off,
+/// which closes the window. An open settings window hears `mate-enabled` so
+/// its switch, and the config its save button writes, follow.
+fn turn_off(app: &AppHandle) {
+    let mut config = setup::get_hook_config();
+    config.mate_enabled = false;
+    match setup::save_hook_config(app.clone(), app.state::<NotificationManagerState>(), config) {
+        Ok(_) => {
+            let _ = app.emit("mate-enabled", false);
+        }
+        Err(e) => log::warn!("[MATE] failed to turn the mate off: {e}"),
+    }
+}
+
 /// Window shapes the frontend may ask for. Wider than any humanoid's arm span
 /// in the upper-body view, with room to spare.
 const MIN_ASPECT: f64 = 0.4;
@@ -887,6 +992,9 @@ fn spawn_poller(app: AppHandle, hwnd: isize, generation: u64, opened_at: (i32, i
                 if let Some(win) = app.get_webview_window(LABEL) {
                     let _ = win.set_ignore_cursor_events(ignoring);
                 }
+                // A see-through character turns opaque under the cursor. The
+                // page cannot tell by itself: it hears nothing while click-through.
+                let _ = app.emit_to(LABEL, "mate-hover", over);
             }
 
             // About once a second: forget turns that never reported their end.

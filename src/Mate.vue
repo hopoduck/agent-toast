@@ -470,6 +470,30 @@ async function onWheel(e: WheelEvent) {
   scale.value = await invoke<number>("set_mate_scale", { scale: next });
 }
 
+/**
+ * 투명도와 밝기. 투명도는 커서가 캐릭터 위에 있는 동안만 풀린다. 클릭 통과 중에는 웹뷰가
+ * 마우스를 못 보므로 Rust 폴러가 `mate-hover` 로 알려 준다. 밝기는 캐릭터마다 따로 기억한다.
+ * 2D 는 그림에 CSS 밝기를 걸고, 3D 는 조명 세기를 바꾼다(MateScene.setBrightness).
+ */
+const opacity = ref(1);
+const hovering = ref(false);
+const brightness = ref(1);
+const lookStyle = computed(() => ({
+  opacity: hovering.value ? 1 : opacity.value,
+  filter: model.value || brightness.value === 1 ? undefined : `brightness(${brightness.value})`,
+}));
+
+watch(character, async (id) => {
+  const value = await invoke<number>("get_mate_brightness", { character: id });
+  // 읽는 사이 다른 캐릭터로 바뀌었으면 그쪽 값이 따로 온다
+  if (character.value === id) brightness.value = value;
+});
+
+/** 오른쪽 클릭: 설정·메이트 끄기·종료 메뉴. 창이 작아 페이지 메뉴는 잘려서 OS 메뉴를 띄운다 */
+function onContextMenu() {
+  void invoke("show_mate_menu");
+}
+
 /** 누른 채 조금 움직이면 창 이동, 그대로 떼면 클릭 */
 const DRAG_THRESHOLD = 4;
 let press: { x: number; y: number } | null = null;
@@ -519,6 +543,15 @@ onMounted(async () => {
     await listen<number>("mate-scale", (e) => {
       scale.value = e.payload;
     }),
+    await listen<number>("mate-opacity", (e) => {
+      opacity.value = e.payload;
+    }),
+    await listen<boolean>("mate-hover", (e) => {
+      hovering.value = e.payload;
+    }),
+    await listen<{ character: string; brightness: number }>("mate-brightness", (e) => {
+      if (e.payload.character === character.value) brightness.value = e.payload.brightness;
+    }),
   );
   // 창 크기가 바뀌면 클릭 영역 격자도 다시 잰다
   window.addEventListener("resize", onResize);
@@ -526,6 +559,8 @@ onMounted(async () => {
   state.value = await invoke<MateState>("get_mate_state");
   statePrimed = true;
   scale.value = await invoke<number>("get_mate_scale");
+  opacity.value = await invoke<number>("get_mate_opacity");
+  brightness.value = await invoke<number>("get_mate_brightness", { character: character.value });
   await loadCharacter();
 });
 
@@ -544,8 +579,10 @@ onUnmounted(() => {
 <template>
   <!-- 창 전체가 캐릭터다. 알림 내용은 이 창 위에 쌓이는 토스트가 보여준다 -->
   <div
-    class="fixed inset-0 select-none overflow-hidden"
+    class="fixed inset-0 select-none overflow-hidden transition-opacity duration-300 motion-reduce:transition-none"
     :class="{ 'cursor-pointer': state.id }"
+    :style="lookStyle"
+    @contextmenu.prevent="onContextMenu"
     @pointerdown="onPointerDown"
     @pointermove="onPointerMove"
     @pointerup="onPointerUp"
@@ -560,6 +597,7 @@ onUnmounted(() => {
       :cursor="cursor"
       :framing="framing"
       :poke="pokes"
+      :brightness="brightness"
       @change="reportHitMask"
       @error="onModelError"
       @layout="onLayout"

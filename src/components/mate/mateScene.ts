@@ -107,6 +107,8 @@ function widenSkinIndices(root: THREE.Object3D) {
 const SKY_LIGHT = 0xffffff;
 const GROUND_LIGHT = 0x8c8c8c;
 const HEMI_INTENSITY = 0.75;
+/** 정면 위에서 비추는 주 조명 세기. three-vrm 예제의 π 는 그림자색이 밝은 모델에서 피부가 하얗게 날아 조금 낮춘다 */
+const KEY_INTENSITY = 2.3;
 /**
  * 림 설정이 없는 모델에 넣는 윤곽 빛(MToon parametric rim). 가장자리만 밝아져 몸이
  * 배경에서 떠 보인다. MToon 은 등 뒤 방향광도 앞면 전체에 그림자색을 더하므로
@@ -183,6 +185,8 @@ export class MateScene {
   private readonly supersampler: Supersampler;
   private readonly scene = new THREE.Scene();
   private readonly camera: THREE.PerspectiveCamera;
+  private readonly keyLight: THREE.DirectionalLight;
+  private readonly skyLight: THREE.HemisphereLight;
   private vrm: VRM | null = null;
   /** 로드를 시작할 때마다 오른다. 읽고 돌아왔을 때 값이 다르면 그 로드는 밀려난 것이다 */
   private loadToken = 0;
@@ -235,11 +239,21 @@ export class MateScene {
     this.supersampler.resize(this.renderer);
 
     this.camera = new THREE.PerspectiveCamera(FOV_DEG, width / height, 0.1, 50);
-    // three-vrm 예제의 π 는 그림자색이 밝은 모델에서 피부가 하얗게 날아 조금 낮춘다
-    const key = new THREE.DirectionalLight(0xffffff, 2.3);
+    const key = new THREE.DirectionalLight(0xffffff, KEY_INTENSITY);
     key.position.set(1, 1.5, 2).normalize();
     const sky = new THREE.HemisphereLight(SKY_LIGHT, GROUND_LIGHT, HEMI_INTENSITY);
+    this.keyLight = key;
+    this.skyLight = sky;
     this.scene.add(key, sky, this.gazeTarget);
+  }
+
+  /**
+   * 캐릭터 밝기(1 = 기본). 다 그린 그림에 배율을 곱하면 밝은 곳이 먼저 하얗게 날고 외곽선까지
+   * 탁해져서, 조명 세기를 바꾼다. 빛을 받는 면만 밝아지고 그림자색은 재질이 정한 대로 남는다.
+   */
+  setBrightness(brightness: number) {
+    this.keyLight.intensity = KEY_INTENSITY * brightness;
+    this.skyLight.intensity = HEMI_INTENSITY * brightness;
   }
 
   /** 창 크기가 바뀌었을 때 그리는 크기를 맞춘다 */

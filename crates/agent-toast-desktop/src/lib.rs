@@ -494,6 +494,11 @@ pub fn run_app(initial_request: Option<NotifyRequest>, open_setup: bool) {
             mate_gallery::open_mate_submit_form,
             mate::get_mate_scale,
             mate::set_mate_scale,
+            mate::get_mate_opacity,
+            mate::set_mate_opacity,
+            mate::get_mate_brightness,
+            mate::set_mate_brightness,
+            mate::show_mate_menu,
             mate::set_mate_layout
         ])
         .setup(move |app| {
@@ -508,6 +513,9 @@ pub fn run_app(initial_request: Option<NotifyRequest>, open_setup: bool) {
             // A bare .vrm was a character up to v1.8.0; every character is a
             // folder now. Runs before the mate opens so it reads the new id
             mate_characters::migrate_bare_models();
+
+            // The character's right-click menu (`mate::show_mate_menu`).
+            app.on_menu_event(|app, event| mate::on_menu_event(app, event.id().as_ref()));
 
             // System tray
             let tray_handle = handle.clone();
