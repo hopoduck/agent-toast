@@ -8,7 +8,15 @@ import {
 import * as THREE from "three";
 import { type GLTF, GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { GESTURE_REST, type MateFraming, type MateGesture, type MateMood } from "../../types";
-import { type BoneName, idlePose, type Pose } from "./matePoses";
+import {
+  BUILTIN_MOTIONS,
+  type BoneName,
+  type BuiltinMotion,
+  type BuiltinPose,
+  builtinPose,
+  type Euler3,
+  type Pose,
+} from "./matePoses";
 import { Supersampler } from "./supersample";
 
 /**
@@ -38,14 +46,39 @@ export interface MateLayout {
   /** 발밑 빈 띠, 창 높이 대비. 상반신 보기면 몸이 창 바닥에 닿아 0 */
   bottomInset: number;
 }
-/** 포즈·표정이 목표값을 따라가는 속도(1/s). 클수록 빨리 바뀐다 */
-const POSE_FOLLOW = 7;
+/**
+ * 포즈·표정이 목표값을 따라가는 속도(1/s). 클수록 빨리 바뀐다. 포즈는 걷기나 뛰기처럼
+ * 1초에 두어 번 오가는 동작이 뭉개지지 않을 만큼 빨라야 한다. 상태가 바뀔 때의 부드러움은
+ * 내장 동작의 가중치(`BUILTIN_FOLLOW`)가 맡는다.
+ */
+const POSE_FOLLOW = 18;
 const EXPRESSION_FOLLOW = 9;
+/** 내장 동작의 가중치가 목표를 따라가는 속도(1/s). 걷기는 끄는 손을 바로 따라야 해서 더 빠르다 */
+const BUILTIN_FOLLOW = 5;
+const BUILTIN_WALK_FOLLOW = 9;
 /** 모션 파일끼리, 또는 모션과 기본 포즈 사이를 넘어가는 시간(초) */
 const MOTION_FADE = 0.35;
-/** 클릭(콕 찌르기) 반응 길이(초)와 몸을 뒤로 젖히는 최대 각도(rad) */
-const POKE_SECONDS = 0.6;
-const POKE_LEAN = 0.14;
+/**
+ * 클릭(콕 찌르기) 반응. 화들짝 놀라 몸을 젖히고 어깨와 팔이 움찔 올라가며 살짝 떠올랐다
+ * 내려앉는다. 길이(초), 다 젖혀지기까지와 그대로 버티는 구간(길이 대비), 뼈마다 더하는
+ * 회전(rad), 떠오르는 높이(키 대비)와 시간(초).
+ */
+const POKE_SECONDS = 0.8;
+const POKE_RISE = 0.15;
+const POKE_HOLD = 0.4;
+const POKE_OFFSETS: [BoneName, Euler3][] = [
+  // 음수 x 가 뒤로 젖히는 쪽(+x 는 고개를 숙인다)
+  ["spine", [-0.17, 0, 0]],
+  ["head", [-0.11, 0, 0]],
+  ["leftShoulder", [0, 0, 0.12]],
+  ["rightShoulder", [0, 0, -0.12]],
+  ["leftUpperArm", [0, 0, 0.3]],
+  ["rightUpperArm", [0, 0, -0.3]],
+  ["leftLowerArm", [0, -0.3, 0]],
+  ["rightLowerArm", [0, 0.3, 0]],
+];
+const POKE_HOP = 0.03;
+const POKE_HOP_SECONDS = 0.4;
 
 /**
  * 끄는 동안의 몸짓(`setGesture`)과 착지(`land`). 모두 모델 전체를 감싼 묶음(rig)을 돌리고
@@ -65,6 +98,17 @@ const WALK_RATE_MAX = 2.5;
  * 다리 길이에 이 값을 곱한 것(m/s)을 그 모션의 빠르기로 본다. 보통 걸음이 다리 길이의 1.5배쯤
  */
 const WALK_SPEED_PER_LEG = 1.5;
+/**
+ * 걷기 모션 파일이 없을 때의 내장 걷기. 허벅지가 앞뒤로 가는 각(rad)은 끄는 빠르기(다리
+ * 길이/초)에 따라 이 범위에서 커지고, 걸음 수(두 걸음/초)는 그 보폭으로 끄는 거리를 딱
+ * 걷도록 맞춘다. 너무 느리거나 빠르면 다리가 허우적거려 범위를 둔다.
+ */
+const STRIDE_MIN = 0.3;
+const STRIDE_MAX = 0.55;
+const STRIDE_PER_SPEED = 0.07;
+const STRIDE_FOLLOW = 6;
+const CADENCE_MIN = 0.7;
+const CADENCE_MAX = 2.4;
 /** 착지: 눌리는 깊이, 흔들림이 잦아드는 속도(1/s), 흔들리는 빠르기(rad/s), 끝내는 시각(초) */
 const LAND_SQUASH = 0.09;
 const LAND_DAMP = 5;
@@ -74,8 +118,8 @@ const LAND_WOBBLE = 0.03;
 
 /**
  * 모션 파일(.vrma) 내용. 상태마다 하나와, 옆으로 끄는 동안 쓰는 걷기(`walk`). 파일이 없는
- * 상태는 idle 모션을 쓰고, 그것도 없으면 코드로 만든 기본 포즈(쉬는 자세)로 선다. 어느
- * 쪽이든 표정은 상태를 따른다. 걷기가 없으면 끄는 동안 몸만 기운다.
+ * 상태와 걷기는 코드로 만든 내장 동작(`builtinPose`)이 대신한다. 어느 쪽이든 표정은 상태를
+ * 따른다.
  */
 export type MateMotions = Partial<Record<MateMood | "walk", ArrayBuffer>>;
 const EXPRESSIONS = ["happy", "sad", "surprised"] as const;
@@ -245,6 +289,20 @@ export class MateScene {
   /** 사라지는 중인 모션과 멈출 시각 */
   private retiring: { action: THREE.AnimationAction; at: number }[] = [];
   private mood: MateMood = "idle";
+  /** 지금 상태가 된 시각(`time` 기준) */
+  private moodSince = 0;
+  /** 내장 동작마다 지금 얹힌 정도, 0..1 */
+  private readonly builtin: Record<BuiltinMotion, number> = {
+    working: 0,
+    done: 0,
+    ask: 0,
+    error: 0,
+    pet: 0,
+    walk: 0,
+  };
+  /** 내장 걷기의 걸음 위상(rad)과 지금 보폭(허벅지가 앞뒤로 가는 각) */
+  private walkPhase = 0;
+  private stride = STRIDE_MIN;
   /** 마지막으로 콕 찔린 시각(`time` 기준) */
   private pokedAt = -Infinity;
   private raf = 0;
@@ -398,7 +456,7 @@ export class MateScene {
     return true;
   }
 
-  /** 클릭 반응: 잠깐 놀란 표정으로 몸을 뒤로 젖혔다 돌아온다. 모션 재생 중에도 겹쳐 보인다 */
+  /** 클릭 반응: 놀란 표정으로 움찔하며 몸을 젖혔다 돌아온다. 모션 재생 중에도 겹쳐 보인다 */
   poke() {
     this.pokedAt = this.time;
   }
@@ -407,24 +465,39 @@ export class MateScene {
   private pokeAmount(): number {
     const t = (this.time - this.pokedAt) / POKE_SECONDS;
     if (t < 0 || t >= 1) return 0;
-    // 빨리 젖혔다가 천천히 돌아온다
-    return t < 0.25 ? t / 0.25 : 1 - (t - 0.25) / 0.75;
+    // 화들짝 젖히고 잠깐 굳었다가 천천히 돌아온다
+    if (t < POKE_RISE) return t / POKE_RISE;
+    if (t < POKE_HOLD) return 1;
+    return 0.5 + 0.5 * Math.cos(((t - POKE_HOLD) / (1 - POKE_HOLD)) * Math.PI);
+  }
+
+  /** 찔려서 떠오른 높이(m). 반응 앞부분에 한 번 떴다 내려앉는다 */
+  private pokeHop(): number {
+    const t = (this.time - this.pokedAt) / POKE_HOP_SECONDS;
+    if (t < 0 || t >= 1) return 0;
+    return POKE_HOP * (this.bounds.maxY - this.bounds.minY) * Math.sin(t * Math.PI);
+  }
+
+  /** 내장 동작의 자세에 찔린 반응을 더한다 */
+  private pokeOnPose(pose: Pose, amount: number) {
+    if (amount === 0) return;
+    for (const [name, offset] of POKE_OFFSETS) {
+      const e = pose[name];
+      for (let i = 0; i < 3; i++) e[i] += offset[i] * amount;
+    }
   }
 
   /**
-   * 모션이 뼈를 쓴 뒤 그 위에 젖히는 회전을 곱한다. 믹서가 매 프레임 뼈를 새로 쓰므로
-   * 쌓이지 않는다. 기본 포즈일 때는 `idlePose` 결과에 더하는 쪽을 쓴다(`tick`).
+   * 모션이 뼈를 쓴 뒤 그 위에 찔린 반응의 회전을 곱한다. 믹서가 매 프레임 뼈를 새로
+   * 쓰므로 쌓이지 않는다.
    */
-  private leanBackOnMotion(amount: number) {
+  private pokeOnMotion(amount: number) {
     const humanoid = this.vrm?.humanoid;
     if (!humanoid || amount === 0) return;
-    for (const [name, share] of [
-      ["spine", 0.6],
-      ["head", 0.4],
-    ] as const) {
+    for (const [name, [x, y, z]] of POKE_OFFSETS) {
       const node = humanoid.getNormalizedBoneNode(name);
       if (!node) continue;
-      this.scratchQuat.setFromEuler(this.scratchEuler.set(-POKE_LEAN * share * amount, 0, 0));
+      this.scratchQuat.setFromEuler(this.scratchEuler.set(x * amount, y * amount, z * amount));
       node.quaternion.multiply(this.scratchQuat);
     }
   }
@@ -432,10 +505,11 @@ export class MateScene {
   setMood(mood: MateMood) {
     if (mood === this.mood) return;
     this.mood = mood;
+    this.moodSince = this.time;
     this.playMotion(MOTION_FADE);
   }
 
-  /** 끄는 동안의 몸짓. 걷기 모션이 있고 걷는 방향이 있으면 걷기로 넘어간다 */
+  /** 끄는 동안의 몸짓. 걷는 방향이 있으면 걷기로 넘어간다 */
   setGesture(gesture: MateGesture) {
     const wasWalking = this.walking();
     this.gesture = gesture;
@@ -448,7 +522,47 @@ export class MateScene {
   }
 
   private walking(): boolean {
-    return this.walkAction !== null && this.gesture.walk !== 0;
+    return this.gesture.walk !== 0;
+  }
+
+  /**
+   * 내장 동작의 가중치와 걸음을 한 프레임 나아가게 한다. 걷는 동안은 상태별 변주를 모두
+   * 내려서, 뛰거나 고개를 젓는 동작이 걸음에 섞이지 않게 한다.
+   */
+  private advanceBuiltin(dt: number) {
+    const walking = this.walking();
+    for (const name of BUILTIN_MOTIONS) {
+      const goal = name === "walk" ? walking : !walking && name === this.mood;
+      const rate = name === "walk" ? BUILTIN_WALK_FOLLOW : BUILTIN_FOLLOW;
+      const next = this.builtin[name] + ((goal ? 1 : 0) - this.builtin[name]) * (1 - Math.exp(-dt * rate));
+      // 다 내려간 동작은 0 으로 끊어 계산에서 뺀다
+      this.builtin[name] = next < 0.001 ? 0 : next;
+    }
+    if (this.builtin.walk === 0) return;
+
+    // 끄는 빠르기(창 높이/초)를 미터로 바꿔 보폭과 걸음 수를 맞춘다. 미끄러지듯 걷지 않게
+    const speed = this.gesture.speed * this.view.visibleHeight;
+    const strideGoal = THREE.MathUtils.clamp(
+      STRIDE_MIN + STRIDE_PER_SPEED * (speed / this.legLength),
+      STRIDE_MIN,
+      STRIDE_MAX,
+    );
+    this.stride += (strideGoal - this.stride) * (1 - Math.exp(-dt * STRIDE_FOLLOW));
+    // 한 걸음은 다리 길이 × 2sin(보폭각), 위상 한 바퀴가 두 걸음이다
+    const cycleLength = 4 * this.legLength * Math.sin(this.stride);
+    const cadence = THREE.MathUtils.clamp(speed / cycleLength, CADENCE_MIN, CADENCE_MAX);
+    this.walkPhase = (this.walkPhase + dt * cadence * Math.PI * 2) % (Math.PI * 2);
+  }
+
+  /** 지금 시점의 내장 동작 자세 */
+  private builtinNow(): BuiltinPose {
+    return builtinPose({
+      t: this.time,
+      weights: this.builtin,
+      since: this.time - this.moodSince,
+      walkPhase: this.walkPhase,
+      stride: this.stride,
+    });
   }
 
   /**
@@ -477,7 +591,7 @@ export class MateScene {
     this.rig.position
       .set(0, minY - sy * minY - pivotY, 0)
       .applyQuaternion(this.rig.quaternion)
-      .add(this.scratchVec.set(0, pivotY, 0));
+      .add(this.scratchVec.set(0, pivotY + this.pokeHop(), 0));
 
     if (this.walkAction) {
       // 끄는 빠르기(창 높이/초)를 미터로 바꿔 걸음 빠르기를 맞춘다. 미끄러지듯 걷지 않게
@@ -493,7 +607,7 @@ export class MateScene {
   /**
    * 지금 상태의 모션 파일이 이번 회차를 마칠 때까지 남은 시간(초). 다음 모션으로
    * 넘어가는 동안(MOTION_FADE) 끝부분이 겹쳐 보이도록 그만큼 일찍 끝난 것으로 친다.
-   * 그 상태의 모션 파일이 없어 idle 모션이나 기본 포즈로 대신하는 중이면 0.
+   * 그 상태의 모션 파일이 없어 내장 동작으로 대신하는 중이면 0.
    */
   motionRemaining(): number {
     const own = this.actions[this.mood];
@@ -504,13 +618,11 @@ export class MateScene {
   }
 
   /**
-   * 현재 상태의 모션 파일로 넘어간다. 파일이 없는 상태는 idle 모션을 이어 가고,
-   * idle 모션도 없으면 재생을 멈춰 기본 포즈에 넘긴다
+   * 현재 상태(걷는 중이면 걷기)의 모션 파일로 넘어간다. 파일이 없으면 재생을 멈춰 내장
+   * 동작에 넘긴다
    */
   private playMotion(fade: number) {
-    const next = this.walking()
-      ? this.walkAction
-      : (this.actions[this.mood] ?? this.actions.idle ?? null);
+    const next = (this.walking() ? this.walkAction : this.actions[this.mood]) ?? null;
     if (next === this.playing) return;
     if (this.playing) {
       this.playing.fadeOut(fade);
@@ -609,16 +721,17 @@ export class MateScene {
   }
 
   /**
-   * 골반을 짝다리 기울기만큼 옆으로 옮긴다. 다리는 `idlePose` 가 거꾸로 기울여 발을
-   * 제자리에 두므로, 골반이 다리 끝을 축으로 호를 그리며 살짝 내려앉기도 한다.
+   * 골반을 짝다리 기울기만큼 옆으로, `lift`(다리 길이 대비)만큼 위아래로 옮긴다. 다리는
+   * 내장 동작이 거꾸로 기울여 발을 제자리에 두므로, 골반이 다리 끝을 축으로 호를 그리며
+   * 살짝 내려앉기도 한다.
    */
-  private applyHipsLean(lean: number, blend: number) {
+  private applyHips({ lean, lift }: BuiltinPose, blend: number) {
     const hips = this.vrm?.humanoid?.getNormalizedBoneNode("hips");
     const rest = this.vrm?.humanoid?.normalizedRestPose.hips?.position;
     if (!hips || !rest) return;
     const goal = this.scratchVec.set(
       rest[0] + this.legLength * Math.sin(lean),
-      rest[1] - this.legLength * (1 - Math.cos(lean)),
+      rest[1] + this.legLength * (lift - (1 - Math.cos(lean))),
       rest[2],
     );
     hips.position.lerp(goal, blend);
@@ -700,9 +813,9 @@ export class MateScene {
 
   /** 첫 프레임에 T 포즈에서 팔이 내려오는 모습이 보이지 않게 목표 포즈로 바로 맞춘다 */
   private snapPose() {
-    const { pose, lean } = idlePose(this.time);
-    this.applyPose(pose, 1);
-    this.applyHipsLean(lean, 1);
+    const built = this.builtinNow();
+    this.applyPose(built.pose, 1);
+    this.applyHips(built, 1);
     this.vrm?.update(0);
   }
 
@@ -749,25 +862,21 @@ export class MateScene {
     this.time += dt;
 
     if (this.vrm) {
-      // 모션이 뼈를 먼저 쓰고, 모션이 없는 상태에서만 기본 포즈가 그 위에서 따라간다
+      // 모션이 뼈를 먼저 쓰고, 모션이 없는 상태에서만 내장 동작이 그 위에서 따라간다
       this.stopRetired();
       this.mixer?.update(dt);
       this.updateGaze(dt);
+      this.advanceBuiltin(dt);
       const poke = this.pokeAmount();
       if (this.playing) {
-        this.leanBackOnMotion(poke);
+        this.pokeOnMotion(poke);
       } else {
-        // 기본 포즈는 상태와 무관하게 이어진다. 상태가 바뀌어도 몸은 그대로고 표정만 바뀐다
-        const { pose, lean } = idlePose(this.time);
-        this.turnHeadToGaze(pose);
-        // 음수 x 가 뒤로 젖히는 쪽(+x 는 고개를 숙인다)
-        pose.spine[0] -= POKE_LEAN * 0.6 * poke;
-        pose.head[0] -= POKE_LEAN * 0.4 * poke;
-        // 반응이 따라가는 속도에 묻히지 않게 찔린 동안은 빨리 따라간다
-        const follow = poke > 0 ? POSE_FOLLOW * 3 : POSE_FOLLOW;
-        const blend = 1 - Math.exp(-dt * follow);
-        this.applyPose(pose, blend);
-        this.applyHipsLean(lean, blend);
+        const built = this.builtinNow();
+        this.turnHeadToGaze(built.pose);
+        this.pokeOnPose(built.pose, poke);
+        const blend = 1 - Math.exp(-dt * POSE_FOLLOW);
+        this.applyPose(built.pose, blend);
+        this.applyHips(built, blend);
       }
       this.applyExpression(dt);
       this.applyRig(dt);

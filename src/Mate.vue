@@ -521,7 +521,7 @@ function onPointerMove(e: PointerEvent) {
  * 끄는 동안의 몸짓. 창 끌기는 OS 의 창 이동이라 그동안 웹뷰에 마우스 이벤트가 오지 않는다.
  * 그래서 Rust 폴러가 창이 움직인 속도를 `mate-drag` 로 보내고(창 높이/초), 버튼을 놓으면
  * null 을 보낸다.
- * - 걷는 그림(walk.webp)이나 모션(walk.vrma)이 있으면 옆으로 끄는 동안 그쪽으로 걷는다.
+ * - 3D 캐릭터와 걷는 그림(walk.webp)이 있는 2D 캐릭터는 옆으로 끄는 동안 그쪽으로 걷는다.
  *   위아래로 끌거나 천천히 끌면 걷지 않는다.
  * - 걷지 않는 동안은 끌려가는 쪽 반대로 발이 처지게 기운다. 멈춰 잡고 있으면 바로 선다.
  * - 놓으면 쿵 착지한다.
@@ -538,10 +538,8 @@ const gesture = ref<MateGesture>(GESTURE_REST);
 const lands = ref(0);
 let walkStopTimer: number | undefined;
 
-/** 지금 캐릭터에 걷는 그림이나 모션이 있다 */
-const canWalk = computed(() =>
-  model.value ? Boolean(model.value.motions.walk) : Boolean(sprites.value.walk),
-);
+/** 지금 캐릭터가 걸을 수 있다. 3D 는 걷기 모션이 없어도 내장 걷기로 걷고, 2D 는 걷는 그림이 있어야 한다 */
+const canWalk = computed(() => (model.value ? true : Boolean(sprites.value.walk)));
 
 function onDrag(v: { vx: number; vy: number } | null) {
   if (!v) {
