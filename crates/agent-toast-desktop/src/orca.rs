@@ -435,12 +435,20 @@ fn agent_session_tab_id(session_id: &str) -> String {
 
 /// Bring an Orca chat on screen.
 ///
-/// No single runtime call does it. `agentSession.reveal` makes the chat the
-/// active tab of its own workspace but leaves the window on whatever workspace
-/// was showing; `terminal.reveal` moves the window to a workspace and tab but
-/// does not switch to a chat tab by itself. Revealing the chat first and then
-/// the workspace does both. The first call also answers which workspace the
-/// chat lives in, which is exactly what the second one needs.
+/// No single runtime call does it for every chat, so three run in order:
+///
+/// 1. `agentSession.reveal` only answers which workspace the chat lives in.
+///    It marks the chat active in the runtime's headless tab snapshot (the one
+///    `session.tabs.list` returns) and leaves the window's own tabs alone.
+/// 2. `terminal.reveal` moves the window to that workspace, where it shows
+///    whichever tab was last on screen there. It returns only after the
+///    renderer has answered, so the next call needs no wait.
+/// 3. `session.tabs.activate` with `navigation: "host"` switches the window's
+///    tab to the chat. It reaches the window only while the chat's workspace
+///    is the one on screen, hence the order.
+///
+/// `bots.chats.open` with `focus` does all of it at once, but only for a bot's
+/// chats, and the sequence covers those too.
 fn reveal_agent_session(session_id: &str) -> bool {
     let Some(revealed) = call(
         "agentSession.reveal",
@@ -451,11 +459,21 @@ fn reveal_agent_session(session_id: &str) -> bool {
     let Some(workspace) = revealed.get("workspaceId").and_then(|v| v.as_str()) else {
         return false;
     };
-    call(
+    let tab_id = agent_session_tab_id(session_id);
+    if call(
         "terminal.reveal",
+        serde_json::json!({ "worktreeId": workspace, "tabId": tab_id }),
+    )
+    .is_none()
+    {
+        return false;
+    }
+    call(
+        "session.tabs.activate",
         serde_json::json!({
-            "worktreeId": workspace,
-            "tabId": agent_session_tab_id(session_id),
+            "worktree": format!("id:{workspace}"),
+            "tabId": tab_id,
+            "navigation": "host",
         }),
     )
     .is_some()
