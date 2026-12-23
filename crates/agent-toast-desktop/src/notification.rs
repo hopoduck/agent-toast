@@ -991,9 +991,10 @@ pub fn on_foreground_changed(
 /// Switching tabs inside Orca changes nothing at the OS level — the window
 /// stays foreground and no `EVENT_SYSTEM_FOREGROUND` fires — so returning to a
 /// session is invisible to the focus hook and can only be noticed by asking.
-/// A runtime round trip costs ~3ms, and the poll only runs while Orca toasts
-/// are actually on screen.
-const ORCA_TAB_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(400);
+/// Each ask is two runtime round trips of a few milliseconds, and the poll only
+/// runs while Orca toasts are actually on screen. The runtime itself follows
+/// the screen in 0.1 to 0.2s, so asking more often than this gains nothing.
+const ORCA_TAB_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(150);
 
 /// Close Orca toasts once the user is looking at the tab that raised them.
 pub fn start_orca_tab_watcher(app: AppHandle, state: NotificationManagerState) {
@@ -1027,8 +1028,11 @@ pub fn start_orca_tab_watcher(app: AppHandle, state: NotificationManagerState) {
         if !win32::is_hwnd_focused(hwnd) {
             continue;
         }
+        // Read once per poll: every pending toast compares against the same
+        // answer, and each read is two runtime round trips.
+        let active = crate::orca::active_tabs();
         for (id, orca, _) in pending {
-            if crate::orca::is_on_screen(&orca) {
+            if crate::orca::shows(&active, &orca) {
                 log::debug!("[ORCA] {:?} is on screen, closing toast {}", orca, id);
                 close_notification(&app, &state, &id, crate::stats::CloseReason::Focus);
             }
